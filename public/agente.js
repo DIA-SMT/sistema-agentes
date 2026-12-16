@@ -1,5 +1,7 @@
 // App del agente: turno del día, fichaje con geolocalización, confirmación horaria e incidentes.
 let yo, turnos = [], desfase = 0, pos = null, errorGps = null, mapa, capas, avisado = null, ocupado = false, mensaje = null;
+let vigilancia = null, relojHasta = null, ultimaCarga = 0, ultimoAviso = 0, audio = null, candado = null, promptInstalar = null;
+const ES_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const ACTIVOS = ['en_puesto', 'confirmacion_vencida', 'sin_salida'];
 const ahora = () => Date.now() + desfase;
 
@@ -12,17 +14,25 @@ function turnoActual() {
 
 // ---------- ubicación ----------
 function iniciarGps() {
-  if (!navigator.geolocation) { errorGps = 'Este teléfono o navegador no permite obtener la ubicación.'; return pintar(); }
-  navigator.geolocation.watchPosition((p) => {
+  if (!navigator.geolocation) { errorGps = 'nodisp'; return pintar(); }
+  if (vigilancia != null) navigator.geolocation.clearWatch(vigilancia);
+  vigilancia = navigator.geolocation.watchPosition((p) => {
     pos = { lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), ts: Date.now() };
     errorGps = null;
     pintar();
-  }, (e) => {
-    errorGps = e.code === 1
-      ? 'Tenés que permitir el acceso a la ubicación para poder fichar. Revisá los permisos del navegador.'
-      : 'No se pudo obtener tu ubicación. Verificá que el GPS esté encendido.';
-    pintar();
-  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  }, (e) => { errorGps = e.code === 1 ? 'permiso' : 'senal'; pintar(); },
+  { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+}
+
+function ayudaGps() {
+  if (errorGps === 'nodisp') return '<b>Este navegador no puede obtener la ubicación.</b><p>Abrí el sistema con Chrome (Android) o Safari (iPhone).</p>';
+  if (errorGps === 'permiso') {
+    return '<b>La ubicación está bloqueada para esta página.</b><ol>' + (ES_IOS
+      ? '<li>Abrí <b>Ajustes</b> del iPhone → <b>Privacidad y seguridad</b> → <b>Localización</b> y activala.</li><li>En esa pantalla entrá a <b>Sitios web de Safari</b> y elegí <b>Preguntar</b> o <b>Permitir</b>.</li>'
+      : '<li>Tocá el ícono que está a la izquierda de la dirección, arriba de todo.</li><li>Entrá a <b>Permisos</b> → <b>Ubicación</b> y elegí <b>Permitir</b>.</li>')
+      + '<li>Volvé acá y tocá <b>Reintentar</b>.</li></ol>';
+  }
+  return '<b>No llega la señal de GPS.</b><ol><li>Verificá que la <b>ubicación</b> del teléfono esté encendida.</li><li>Salí a un lugar abierto, lejos de techos y paredes.</li><li>Tocá <b>Reintentar</b>.</li></ol>';
 }
 
 const posFresca = () => pos && Date.now() - pos.ts < 120000;
@@ -38,9 +48,11 @@ async function cargar() {
     const d = await api('/api/agente/turnos');
     turnos = d.turnos;
     desfase = d.ahora - Date.now();
+    ultimaCarga = Date.now();
     if (mensaje?.[2]) mensaje = null; // volvió la conexión: se quita el aviso
   } catch (e) { mensaje = ['mal', 'Sin conexión con el servidor. Reintentando…', true]; }
   pintar();
+  pantallaEncendida();
 }
 
 async function fichar(tipo) {
@@ -61,7 +73,11 @@ async function fichar(tipo) {
 // ---------- pantalla ----------
 function pintar() {
   const gps = $('#gps');
-  if (errorGps) { gps.className = 'aviso mal'; gps.textContent = errorGps; gps.hidden = false; }
+  if (errorGps) {
+    gps.className = 'aviso mal pasos'; gps.hidden = false;
+    gps.innerHTML = ayudaGps() + '<button id="b-gps">Reintentar</button>';
+    $('#b-gps').onclick = () => { errorGps = null; pos = null; pintar(); iniciarGps(); };
+  }
   else if (!pos) { gps.className = 'aviso info'; gps.textContent = 'Buscando tu ubicación…'; gps.hidden = false; }
   else gps.hidden = true;
 
@@ -76,6 +92,7 @@ function pintar() {
     const dentro = dist != null && dist <= t.puesto.radio + Math.min(pos.precision || 0, yo.cfg.margenGps);
     const n = ahora();
     let aviso = '', boton = '', extra = '';
+    relojHasta = null;
 
     if (t.estado === 'programado') {
       aviso = `<div class="aviso info">Tu turno empieza a las ${hora(t.inicio)}. Vas a poder fichar ${yo.cfg.anticipo} minutos antes.</div>`;
@@ -88,11 +105,15 @@ function pintar() {
     } else {
       if (t.puedeConfirmar) {
         const vencida = t.estado === 'confirmacion_vencida';
-        aviso = `<div class="aviso ${vencida ? 'mal' : 'alerta'}">${vencida ? 'Se venció la confirmación de presencia.' : 'Es momento de confirmar tu presencia.'} Hacelo desde el puesto.</div>`;
+        const limite = t.proxima + yo.cfg.gracia * 60000;
+        if (!vencida) relojHasta = limite;
+        aviso = vencida
+          ? '<div class="aviso mal">Se venció la confirmación de presencia. Confirmá ahora desde el puesto.</div>'
+          : `<div class="cuenta urgente"><span>Confirmá tu presencia antes de las ${hora(limite)}</span><b id="reloj">--:--</b><small>Hacelo desde el puesto</small></div>`;
         boton = `<button class="pri grande" data-f="confirmacion">Confirmar presencia</button>`;
       } else if (t.proxima) {
-        const falta = Math.max(0, Math.round((t.proxima - n) / 60000));
-        aviso = `<div class="aviso ok">Todo en orden. Próxima confirmación a las ${hora(t.proxima)} (en ${falta} min).</div>`;
+        relojHasta = t.proxima;
+        aviso = `<div class="cuenta"><span>Próxima confirmación en</span><b id="reloj">--:--</b><small>A las ${hora(t.proxima)}. Te avisamos ${yo.cfg.ventanaConfirmar} minutos antes.</small></div>`;
       } else {
         aviso = `<div class="aviso ok">Última hora del turno. Al terminar, fichá la salida.</div>`;
       }
@@ -119,19 +140,16 @@ function pintar() {
       ${mensaje ? `<div class="aviso ${mensaje[0]}">${esc(mensaje[1])}</div>` : ''}
       ${aviso}${lugar}${boton}${extra}
       <p class="ayuda">${t.confirmaciones.length ? 'Confirmaciones: ' + t.confirmaciones.map(hora).join(' · ') : ''}</p>
+      ${ACTIVOS.includes(t.estado) && 'wakeLock' in navigator ? '<p class="ayuda">Durante el turno la pantalla queda encendida para que te llegue el aviso. Dejá esta página abierta.</p>' : ''}
     </div>`;
     caja.querySelectorAll('[data-f]').forEach((b) => { b.disabled = ocupado; b.onclick = () => fichar(b.dataset.f); });
     pintarMapa(t);
 
     // Aviso (vibración + notificación) cuando toca confirmar.
     const clave = t.puedeConfirmar ? `${t.asignacion_id}-${t.proxima}` : null;
-    if (clave && clave !== avisado) {
-      navigator.vibrate?.([300, 150, 300, 150, 300]);
-      if ('Notification' in window && Notification.permission === 'granted') {
-        try { new Notification('Confirmá tu presencia', { body: t.puesto.nombre, tag: 'confirmar' }); } catch {}
-      }
-    }
+    if (clave && clave !== avisado) avisar(t);
     avisado = clave;
+    tic();
   }
 
   const resto = turnos.filter((x) => x !== t);
@@ -162,6 +180,71 @@ function pintarMapa(t) {
     mapa.fitBounds(b, { padding: [20, 20], maxZoom: 17 });
   }
 }
+
+// ---------- avisos y reloj ----------
+function avisar(t) {
+  ultimoAviso = Date.now();
+  navigator.vibrate?.([300, 150, 300, 150, 300]);
+  try {
+    audio = audio || new AudioContext();
+    for (const i of [0, 1, 2]) {
+      const o = audio.createOscillator(), g = audio.createGain(), t0 = audio.currentTime + i * 0.35;
+      o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(0.3, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.3);
+      o.start(t0); o.stop(t0 + 0.3);
+    }
+  } catch {}
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { new Notification('Confirmá tu presencia', { body: t.puesto.nombre, tag: 'confirmar' }); } catch {}
+  }
+}
+
+// Corre cada segundo: actualiza el reloj sin redibujar la pantalla.
+function tic() {
+  const reloj = $('#reloj');
+  if (reloj && relojHasta) {
+    const s = Math.max(0, Math.round((relojHasta - ahora()) / 1000));
+    reloj.textContent = s >= 3600 ? `${Math.floor(s / 3600)}:${p2(Math.floor((s % 3600) / 60))}:${p2(s % 60)}` : `${p2(Math.floor(s / 60))}:${p2(s % 60)}`;
+  }
+  const t = turnoActual();
+  if (!t || !yo) return;
+  const hace5s = Date.now() - ultimaCarga > 5000;
+  // Al llegar el momento de confirmar (o al vencer el plazo) se consulta de nuevo al servidor.
+  if (hace5s && t.proxima && ACTIVOS.includes(t.estado)) {
+    const umbral = t.puedeConfirmar ? t.proxima + yo.cfg.gracia * 60000 : t.proxima - yo.cfg.ventanaConfirmar * 60000;
+    if (ahora() >= umbral && (!t.puedeConfirmar || t.estado === 'en_puesto')) cargar();
+  }
+  // Mientras siga pendiente, se repite el aviso una vez por minuto.
+  if (t.puedeConfirmar && Date.now() - ultimoAviso > 60000) avisar(t);
+}
+
+// Mantiene la pantalla encendida mientras hay un turno en curso (si el teléfono lo permite).
+async function pantallaEncendida() {
+  const t = turnoActual();
+  const enCurso = !!t && (t.estado === 'en_puesto' || t.estado === 'confirmacion_vencida');
+  if (enCurso && !candado && 'wakeLock' in navigator && !document.hidden) {
+    try { candado = await navigator.wakeLock.request('screen'); candado.addEventListener('release', () => { candado = null; }); } catch {}
+  } else if (!enCurso && candado) candado.release().catch(() => {});
+}
+
+// ---------- instalar como app ----------
+function pintarInstalar() {
+  const caja = $('#instalar');
+  const yaInstalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (yaInstalada || localStorage.getItem('transito-instalar') === 'no' || (!promptInstalar && !ES_IOS)) { caja.hidden = true; return; }
+  caja.hidden = false;
+  caja.innerHTML = `<b>Instalá la app en tu celular</b>
+    <p>${promptInstalar ? 'Queda en la pantalla de inicio y se abre como cualquier otra app.' : 'Tocá el botón <b>Compartir</b> de Safari y elegí <b>Agregar a inicio</b>.'}</p>
+    <div class="acciones">${promptInstalar ? '<button class="pri" id="b-instalar">Instalar</button>' : ''}<button id="b-noinstalar">Ahora no</button></div>`;
+  $('#b-noinstalar').onclick = () => { localStorage.setItem('transito-instalar', 'no'); pintarInstalar(); };
+  const b = $('#b-instalar');
+  if (b) b.onclick = async () => { promptInstalar.prompt(); await promptInstalar.userChoice.catch(() => {}); promptInstalar = null; pintarInstalar(); };
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); promptInstalar = e; pintarInstalar(); });
+window.addEventListener('appinstalled', () => { promptInstalar = null; pintarInstalar(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// El sonido solo se puede usar después de que la persona toque la pantalla al menos una vez.
+document.addEventListener('pointerdown', () => { try { audio = audio || new AudioContext(); audio.resume(); } catch {} });
 
 // ---------- incidentes ----------
 function reducirFoto(archivo) {
@@ -229,5 +312,7 @@ function prepararIncidentes() {
   setInterval(cargar, 30000);
   setInterval(enviarPosicion, 60000);
   setTimeout(enviarPosicion, 8000);
+  setInterval(tic, 1000);
+  pintarInstalar();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { cargar(); enviarPosicion(); } });
 })();

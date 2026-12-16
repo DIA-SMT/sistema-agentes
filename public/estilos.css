@@ -76,7 +76,7 @@ section[hidden] { display: none !important; }
 .resumen { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .resumen button { padding: 4px 10px; font-size: 13px; border-radius: 99px; }
 .resumen button.activo { background: var(--azul2); color: #fff; border-color: var(--azul2); }
-.turno { border: 1px solid var(--borde); border-left: 5px solid var(--c); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; cursor: pointer; }
+.turno { display: block; width: 100%; text-align: left; background: #fff; border: 1px solid var(--borde); border-left: 5px solid var(--c); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; cursor: pointer; }
 .turno:hover { background: #f8fafc; }
 .turno .fila { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .turno small { color: var(--gris); display: block; }
@@ -127,3 +127,57 @@ dialog .acciones { display: flex; justify-content: flex-end; gap: 8px; margin-to
 .msg.error { align-self: flex-start; background: #fde8e8; color: #991b1b; }
 #a-form { display: flex; gap: 8px; align-items: flex-end; position: sticky; bottom: 0; background: var(--fondo); padding: 8px 0; }
 #a-form textarea { resize: none; }
+
+/* ---- grilla semanal de asignaciones ---- */
+.semana { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.semana button { white-space: nowrap; }
+.grilla { min-width: 900px; table-layout: fixed; }
+.grilla th:first-child, .grilla td:first-child { width: 170px; position: sticky; left: 0; background: #fff; z-index: 1; }
+.grilla th:first-child { background: #f8fafc; }
+.grilla td { padding: 6px; }
+.grilla .hoy { background: #eef5ff; }
+.grilla th.hoy { color: var(--smt-azul); }
+.turnito { display: block; width: 100%; text-align: left; font-size: 12px; line-height: 1.3; padding: 5px 7px; margin-bottom: 4px;
+  border: 1px solid var(--borde); border-left: 4px solid var(--smt-celeste); border-radius: 6px; background: #fff; overflow: hidden; text-overflow: ellipsis; }
+.turnito.fijo { border-left-color: var(--smt-azul); }
+.turnito:hover { border-color: var(--smt-azul); }
+.mas { width: 100%; padding: 2px; font-size: 16px; line-height: 1.2; color: var(--gris); background: transparent; border: 1px dashed var(--borde); }
+.mas:hover { color: var(--smt-azul); border-color: var(--smt-azul); }
+
+/* ---- en vivo: buscador, avisos y detalle ---- */
+.buscador { display: flex; gap: 6px; margin-bottom: 10px; }
+.buscador button { white-space: nowrap; }
+.alerta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; cursor: pointer;
+  background: color-mix(in srgb, var(--c) 10%, #fff); border: 1px solid color-mix(in srgb, var(--c) 40%, #fff); border-left: 5px solid var(--c); }
+.alerta.nueva { animation: entra .3s ease-out; }
+.alerta small { display: block; color: var(--gris); }
+@keyframes entra { from { opacity: 0; transform: translateY(-6px); } }
+a.boton { display: block; text-align: center; text-decoration: none; padding: 11px 14px; border-radius: 8px; font-weight: 600; }
+a.boton.pri { background: var(--azul2); color: #fff; }
+.detalle .fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.linea { list-style: none; margin: 14px 0 0; padding: 0 0 0 6px; }
+.linea li { position: relative; padding: 0 0 12px 22px; border-left: 2px solid var(--borde); }
+.linea li:last-child { border-left-color: transparent; padding-bottom: 0; }
+.linea li::before { content: ""; position: absolute; left: -7px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--gris); }
+.linea li.ok::before { background: var(--verde); border-color: var(--verde); }
+.linea li.mal::before { background: var(--rojo); border-color: var(--rojo); }
+.linea li.mal { color: #991b1b; font-weight: 600; }
+.linea li.plan { color: var(--gris); }
+.linea li span { display: inline-block; min-width: 48px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .alerta.nueva { animation: none; } }
+
+/* ---- agente: cuenta regresiva, ayuda de GPS e instalación ---- */
+.cuenta { text-align: center; background: #e7f6ec; color: #14532d; border-radius: 12px; padding: 12px; margin: 12px 0; }
+.cuenta span { display: block; font-weight: 600; }
+.cuenta b { display: block; font-size: 46px; line-height: 1.1; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.cuenta small { display: block; opacity: .85; }
+.cuenta.urgente { background: #fff4e0; color: #8a4b00; }
+.aviso.pasos { font-weight: 400; }
+.aviso.pasos ol { margin: 8px 0 12px; padding-left: 20px; }
+.aviso.pasos li { margin-bottom: 6px; }
+.aviso.pasos p { margin: 6px 0 12px; }
+.aviso.pasos button { width: 100%; padding: 11px; font-weight: 700; border-color: #991b1b; color: #991b1b; }
+.instalar { border-color: var(--smt-azul); }
+.instalar p { margin: 4px 0 12px; color: var(--gris); }
+.instalar .acciones { display: flex; gap: 8px; }
+.instalar .acciones button { flex: 1; padding: 10px; }

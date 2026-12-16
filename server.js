@@ -111,6 +111,7 @@ function armarTurno(row, fecha, ahora, fichajes) {
     salida: salida?.ts ?? null,
     confirmaciones: confirmaciones.map((f) => f.ts),
     intentosFuera: fichajes.filter((f) => !f.dentro && f.tipo !== 'salida').length,
+    intentos: fichajes.filter((f) => !f.dentro && f.tipo !== 'salida').map((f) => ({ tipo: f.tipo, ts: f.ts, distancia: f.distancia })),
   };
 }
 
@@ -419,12 +420,37 @@ async function datosAsignacion(body) {
   }
   return [agente.id, puesto.id, body.hora_inicio, body.hora_fin, fecha, dias, texto(body.notas, 300)];
 }
-function listarAsignaciones() {
+// Con ?semana=AAAA-MM-DD (un lunes) devuelve los turnos fijos y los puntuales de esos 7 días.
+function listarAsignaciones({ query }) {
+  const desde = esFecha(query.semana) ? query.semana : fechaLocal(Date.now() - DIA);
+  const hasta = esFecha(query.semana) ? fechaLocal(new Date(`${desde}T12:00:00`).getTime() + 6 * DIA) : '9999-12-31';
   return q(`SELECT a.*, u.nombre AS agente, u.legajo, p.nombre AS puesto
     FROM asignaciones a JOIN usuarios u ON u.id = a.agente_id JOIN puestos p ON p.id = a.puesto_id
-    WHERE a.activo = 1 AND (a.fecha IS NULL OR a.fecha >= ?)
-    ORDER BY (a.fecha IS NOT NULL), a.fecha, a.hora_inicio, p.nombre`, [fechaLocal(Date.now() - DIA)]);
+    WHERE a.activo = 1 AND (a.fecha IS NULL OR (a.fecha >= ? AND a.fecha <= ?))
+    ORDER BY (a.fecha IS NOT NULL), a.fecha, a.hora_inicio, p.nombre`, [desde, hasta]);
 }
+
+// Copia los turnos puntuales de una semana a otra (los fijos ya se repiten solos).
+async function copiarSemana({ body }) {
+  if (!esFecha(body.desde) || !esFecha(body.hacia) || body.desde === body.hacia) throw mal('Semanas inválidas.');
+  const ms = (f) => new Date(`${f}T12:00:00`).getTime();
+  const salto = ms(body.hacia) - ms(body.desde);
+  const rango = (f) => [f, fechaLocal(ms(f) + 6 * DIA)];
+  const sql = 'SELECT * FROM asignaciones WHERE activo = 1 AND fecha >= ? AND fecha <= ?';
+  const [origen, destino] = await Promise.all([q(sql, rango(body.desde)), q(sql, rango(body.hacia))]);
+  const clave = (a, fecha) => [a.agente_id, a.puesto_id, a.hora_inicio, a.hora_fin, fecha].join('|');
+  const ya = new Set(destino.map((a) => clave(a, a.fecha)));
+  let copiadas = 0;
+  for (const a of origen) {
+    const fecha = fechaLocal(ms(a.fecha) + salto);
+    if (ya.has(clave(a, fecha))) continue;
+    await q('INSERT INTO asignaciones (agente_id, puesto_id, hora_inicio, hora_fin, fecha, dias, notas) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+      [a.agente_id, a.puesto_id, a.hora_inicio, a.hora_fin, fecha, a.notas]);
+    copiadas++;
+  }
+  return { copiadas, encontradas: origen.length };
+}
+
 async function crearAsignacion({ body }) {
   const r = await q1('INSERT INTO asignaciones (agente_id, puesto_id, hora_inicio, hora_fin, fecha, dias, notas) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
     await datosAsignacion(body));
@@ -473,6 +499,7 @@ const rutas = [
   ['PUT', '/api/usuarios/:id', ['admin'], editarUsuario],
   ['GET', '/api/asignaciones', MANDO, listarAsignaciones],
   ['POST', '/api/asignaciones', MANDO, crearAsignacion],
+  ['POST', '/api/asignaciones/copiar-semana', MANDO, copiarSemana],
   ['PUT', '/api/asignaciones/:id', MANDO, editarAsignacion],
   ['DELETE', '/api/asignaciones/:id', MANDO, borrarAsignacion],
 ].map(([metodo, ruta, roles, fn]) => ({

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0066ff">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/marca/icono-512.png">
+  <link rel="apple-touch-icon" href="/marca/icono-512.png">
+  <title>Tránsito SMT</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/estilos.css">
+</head>
+<body>
+  <div class="ingreso">
+    <form id="f">
+      <img class="logo-ingreso" src="/marca/smt-vertical.png" alt="Ciudad San Miguel de Tucumán">
+      <h1>Dirección de Tránsito</h1>
+      <p class="gris" style="margin:4px 0 8px">Sistema de control de agentes</p>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" autocapitalize="none" inputmode="email" required>
+      <label for="password">Contraseña</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="pri">Ingresar</button>
+      <p class="err" id="err"></p>
+    </form>
+  </div>
+  <script>
+    const ir = (u) => { location.href = u.rol === 'agente' ? '/agente.html' : '/panel.html'; };
+    fetch('/api/yo').then((r) => r.ok && r.json().then(ir));
+    document.getElementById('f').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = document.getElementById('err');
+      err.textContent = '';
+      const r = await fetch('/api/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+      }).catch(() => null);
+      if (!r) { err.textContent = 'Sin conexión con el servidor.'; return; }
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) ir(d); else err.textContent = d.error || 'No se pudo ingresar.';
+    });
+  </script>
+</body>
+</html>

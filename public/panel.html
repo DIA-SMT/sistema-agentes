@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="/marca/icono-512.png">
+  <link rel="apple-touch-icon" href="/marca/icono-512.png">
+  <title>Panel · Tránsito SMT</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/estilos.css">
+</head>
+<body>
+  <div class="panel">
+    <header class="barra">
+      <picture class="logo">
+        <source media="(max-width: 700px)" srcset="/marca/smt-isotipo.png">
+        <img src="/marca/smt-horizontal.png" alt="Ciudad San Miguel de Tucumán">
+      </picture>
+      <h1>Dirección de Tránsito <span>· Panel de control</span></h1>
+      <div class="quien" id="quien"></div>
+      <button class="chico" onclick="salir()">Salir</button>
+    </header>
+    <nav class="tabs" id="tabs">
+      <button data-t="vivo" class="activo">En vivo</button>
+      <button data-t="incidentes">Incidentes <span class="cuenta" id="n-inc" hidden></span></button>
+      <button data-t="asignaciones">Asignaciones</button>
+      <button data-t="puestos">Puestos</button>
+      <button data-t="personal">Personal</button>
+      <button data-t="historial">Historial</button>
+      <button data-t="asistente">Asistente IA</button>
+    </nav>
+    <main>
+      <section id="s-vivo" class="vivo">
+        <div class="lista">
+          <div class="resumen" id="resumen"></div>
+          <div id="turnos"></div>
+        </div>
+        <div id="mapa"></div>
+      </section>
+      <section id="s-incidentes" hidden><div class="contenido">
+        <div class="encabezado"><h2>Incidentes</h2>
+          <div class="controles"><select id="f-inc"><option value="pendientes">Pendientes</option><option value="todos">Todos</option></select></div>
+        </div>
+        <div id="l-incidentes"></div>
+      </div></section>
+      <section id="s-asignaciones" hidden><div class="contenido">
+        <div class="encabezado"><h2>Asignaciones de puestos</h2><button class="pri" id="b-asig">Nueva asignación</button></div>
+        <div class="envoltura" id="l-asignaciones"></div>
+      </div></section>
+      <section id="s-puestos" hidden><div class="contenido">
+        <div class="encabezado"><h2>Puestos</h2><button class="pri" id="b-puesto">Nuevo puesto</button></div>
+        <div class="envoltura" id="l-puestos"></div>
+      </div></section>
+      <section id="s-personal" hidden><div class="contenido">
+        <div class="encabezado"><h2>Personal</h2><button class="pri" id="b-usuario">Nuevo usuario</button></div>
+        <div class="envoltura" id="l-personal"></div>
+      </div></section>
+      <section id="s-historial" hidden><div class="contenido">
+        <div class="encabezado"><h2>Historial de fichajes</h2><div class="controles"><input type="date" id="f-hist"></div></div>
+        <div class="envoltura" id="l-historial"></div>
+      </div></section>
+      <section id="s-asistente" hidden><div class="contenido chat">
+        <div class="encabezado"><h2>Asistente</h2><button class="chico" id="a-limpiar">Nueva conversación</button></div>
+        <p class="gris" id="a-intro">Preguntale sobre el estado del servicio de hoy: quién falta, qué puestos están sin cubrir, incidentes pendientes o un resumen para el parte diario. Responde con los datos del sistema; no puede modificar nada.</p>
+        <div class="sugerencias" id="a-sugerencias"></div>
+        <div class="mensajes" id="a-mensajes" aria-live="polite"></div>
+        <form id="a-form">
+          <textarea id="a-texto" rows="2" maxlength="2000" placeholder="Escribí tu pregunta…" required></textarea>
+          <button class="pri" id="a-enviar">Enviar</button>
+        </form>
+        <p class="ayuda">Las respuestas las genera una IA y pueden contener errores: verificá en el panel antes de tomar decisiones. Para responder, los datos del día (nombres, estados y ubicaciones respecto del puesto) se envían al proveedor de IA.</p>
+      </div></section>
+    </main>
+  </div>
+  <dialog id="dlg"></dialog>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/comun.js"></script>
+  <script src="/panel.js"></script>
+</body>
+</html>

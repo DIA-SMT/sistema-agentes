@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/marca/icono-512.png">
+  <link rel="apple-touch-icon" href="/marca/icono-512.png">
+  <title>Mi turno · Tránsito SMT</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/estilos.css">
+</head>
+<body>
+  <header class="barra">
+    <img class="logo" src="/marca/smt-isotipo.png" alt="Ciudad San Miguel de Tucumán">
+    <h1>Mi turno</h1>
+    <div class="quien" id="quien"></div>
+    <button class="chico" onclick="salir()">Salir</button>
+  </header>
+
+  <div class="agente">
+    <div id="gps" class="aviso info">Buscando tu ubicación…</div>
+    <div id="turno"></div>
+    <div class="tarjeta" id="caja-mapa" hidden style="padding:6px"><div id="mapa-agente"></div></div>
+    <div id="otros"></div>
+    <div id="mis-incidentes"></div>
+  </div>
+
+  <div class="fab"><button id="btn-incidente">Reportar incidente</button></div>
+
+  <dialog id="dlg-incidente">
+    <form id="f-incidente">
+      <h3>Reportar incidente</h3>
+      <label for="i-tipo">Tipo</label>
+      <select id="i-tipo" required></select>
+      <label for="i-desc">Descripción</label>
+      <textarea id="i-desc" rows="3" maxlength="1000" placeholder="Qué pasa y dónde exactamente"></textarea>
+      <label for="i-foto">Foto (opcional)</label>
+      <input id="i-foto" type="file" accept="image/*" capture="environment">
+      <p class="ayuda" id="i-ubic"></p>
+      <p class="err" id="i-err"></p>
+      <div class="acciones">
+        <button type="button" id="i-cancelar">Cancelar</button>
+        <button class="pri" id="i-enviar">Enviar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/comun.js"></script>
+  <script src="/agente.js"></script>
+</body>
+</html>

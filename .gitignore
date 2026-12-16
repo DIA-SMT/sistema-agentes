@@ -1,0 +1,5 @@
+node_modules/
+data/
+.env*
+# Scripts y datos de acceso al servidor: quedan solo en la máquina de trabajo.
+deploy/

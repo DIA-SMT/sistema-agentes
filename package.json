@@ -1,0 +1,20 @@
+{
+  "name": "sistema-transito",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Control de agentes de tránsito - Dirección de Tránsito SMT",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
+  }
+}

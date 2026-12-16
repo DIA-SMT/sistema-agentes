@@ -9,6 +9,7 @@ const { q, q1, prepararBase, enSupabase } = require('./db');
 const auth = require('./auth');
 const { prepararFotos, guardarFoto, leerFoto, enStorage } = require('./fotos');
 const asistente = require('./asistente');
+const push = require('./push');
 
 const PORT = Number(process.env.PORT) || 3300;
 const MIN = 60_000;
@@ -203,6 +204,66 @@ async function usuarioDe(req) {
     JOIN usuarios u ON u.id = s.usuario_id WHERE s.token = ? AND s.vence > ? AND u.activo = 1`, [m[1], Date.now()]);
 }
 
+// ---------- notificaciones push ----------
+const horaLocal = (ms) => new Date(ms).toTimeString().slice(0, 5);
+
+async function avisarMandos(aviso) {
+  if (!push.configurado) return 0;
+  return push.enviarA(await q(`SELECT s.* FROM suscripciones s JOIN usuarios u ON u.id = s.usuario_id
+    WHERE u.activo = 1 AND u.rol IN ('admin', 'supervisor')`), aviso);
+}
+
+// Qué hay que avisar por un turno en este momento: [clave única, aviso al agente, aviso a quienes supervisan].
+function avisosDeTurno(t) {
+  const base = `${t.asignacion_id}|${t.fecha}`, quien = t.agente.nombre, lugar = t.puesto.nombre;
+  if (t.estado === 'por_iniciar') return [`${base}|inicio`, { titulo: `Tu turno empieza a las ${horaLocal(t.inicio)}`, cuerpo: `${lugar}. Ya podés fichar la entrada.` }, null];
+  if (t.estado === 'ausente') return [`${base}|ausente`, { titulo: 'Todavía no fichaste la entrada', cuerpo: `Tu turno en ${lugar} empezó a las ${horaLocal(t.inicio)}.` },
+    { titulo: `${quien}: ausente`, cuerpo: `${lugar}. Debía ingresar a las ${horaLocal(t.inicio)}.` }];
+  if (t.estado === 'confirmacion_vencida') return [`${base}|vencida|${t.proxima}`, { titulo: 'Se venció la confirmación de presencia', cuerpo: `Confirmá ahora desde ${lugar}.` },
+    { titulo: `${quien}: sin confirmar`, cuerpo: `${lugar}. Debía confirmar a las ${horaLocal(t.proxima)}.` }];
+  if (t.estado === 'sin_salida') return [`${base}|salida`, { titulo: 'Falta fichar la salida', cuerpo: `Tu turno en ${lugar} terminó a las ${horaLocal(t.fin)}.` },
+    { titulo: `${quien}: sin fichar salida`, cuerpo: `${lugar}. El turno terminó a las ${horaLocal(t.fin)}.` }];
+  if (t.puedeConfirmar) return [`${base}|confirmar|${t.proxima}`, { titulo: 'Confirmá tu presencia', cuerpo: `Tenés hasta las ${horaLocal(t.proxima + CFG.gracia * MIN)}. Hacelo desde ${lugar}.` }, null];
+  return null;
+}
+
+// Corre cada medio minuto en el servidor publicado. Cada aviso se manda una sola vez (tabla avisos_push).
+let revisando = false;
+async function revisarAvisos() {
+  if (revisando) return;
+  revisando = true;
+  try {
+    const subs = await q('SELECT s.*, u.rol FROM suscripciones s JOIN usuarios u ON u.id = s.usuario_id WHERE u.activo = 1');
+    if (!subs.length) return;
+    const ahora = Date.now();
+    const mandos = subs.filter((s) => s.rol !== 'agente');
+    for (const t of await turnosVigentes(ahora)) {
+      const a = avisosDeTurno(t);
+      if (!a) continue;
+      const [clave, alAgente, alMando] = a;
+      const suyos = subs.filter((s) => s.usuario_id === t.agente.id);
+      if (!suyos.length && !(alMando && mandos.length)) continue;
+      const nuevo = await q('INSERT INTO avisos_push (clave, ts) VALUES (?, ?) ON CONFLICT (clave) DO NOTHING RETURNING clave', [clave, ahora]);
+      if (!nuevo.length) continue; // ya se había avisado
+      await push.enviarA(suyos, { ...alAgente, tag: 'turno', url: '/agente.html' });
+      if (alMando) await push.enviarA(mandos, { ...alMando, tag: clave, url: '/panel.html' });
+    }
+  } catch (e) { console.error('Avisos push:', e.message); } finally { revisando = false; }
+}
+
+async function suscribirPush({ body, yo }) {
+  if (!push.configurado) throw new HttpError(503, 'Las notificaciones no están configuradas en el servidor.');
+  if (!await push.suscribir(yo.id, body)) throw mal('No se pudo registrar este dispositivo.');
+  return { ok: true };
+}
+
+async function probarPush({ yo }) {
+  if (!push.configurado) throw new HttpError(503, 'Las notificaciones no están configuradas en el servidor.');
+  const n = await push.enviarAUsuario(yo.id, { titulo: 'Aviso de prueba', cuerpo: 'Así te van a llegar los avisos de Tránsito SMT.', tag: 'prueba', url: yo.rol === 'agente' ? '/agente.html' : '/panel.html' });
+  if (!n) throw mal('No hay ningún dispositivo con avisos activados para tu usuario.');
+  return { enviados: n };
+}
+
 // ---------- agente ----------
 async function fichar({ body, yo }) {
   const ahora = Date.now();
@@ -254,6 +315,7 @@ async function crearIncidente({ body, yo }) {
   const foto = m ? await guardarFoto(Buffer.from(m[1], 'base64')) : null;
   const r = await q1('INSERT INTO incidentes (agente_id, ts, tipo, descripcion, lat, lng, foto) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
     [yo.id, Date.now(), body.tipo, texto(body.descripcion, 1000), lat, lng, foto]);
+  avisarMandos({ titulo: `Nuevo incidente: ${body.tipo}`, cuerpo: `Reportó ${yo.nombre}`, tag: `inc-${r.id}`, url: '/panel.html' }).catch(() => {});
   return { id: r.id };
 }
 
@@ -468,6 +530,7 @@ async function borrarAsignacion({ params }) {
 }
 
 // ---------- rutas ----------
+const AVISOS_AUTOMATICOS = push.configurado && process.env.AVISOS_PUSH === '1';
 const TODOS = ['admin', 'supervisor', 'agente'];
 const MANDO = ['admin', 'supervisor'];
 const rutas = [
@@ -477,7 +540,10 @@ const rutas = [
     res.setHeader('Set-Cookie', 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
     return { ok: true };
   }],
-  ['GET', '/api/yo', TODOS, ({ yo }) => ({ id: yo.id, nombre: yo.nombre, legajo: yo.legajo, rol: yo.rol, tiposIncidente: TIPOS_INCIDENTE, cfg: CFG, asistente: asistente.configurado })],
+  ['GET', '/api/yo', TODOS, ({ yo }) => ({ id: yo.id, nombre: yo.nombre, legajo: yo.legajo, rol: yo.rol, tiposIncidente: TIPOS_INCIDENTE, cfg: CFG, asistente: asistente.configurado, push: push.publica })],
+  ['POST', '/api/push/suscribir', TODOS, suscribirPush],
+  ['POST', '/api/push/baja', TODOS, async ({ body, yo }) => { await push.darDeBaja(yo.id, body.endpoint); return { ok: true }; }],
+  ['POST', '/api/push/prueba', TODOS, probarPush],
 
   ['GET', '/api/agente/turnos', ['agente'], async ({ yo }) => { const ahora = Date.now(); return { ahora, turnos: await turnosVigentes(ahora, yo.id) }; }],
   ['POST', '/api/agente/fichar', ['agente'], fichar],
@@ -578,6 +644,7 @@ async function limpiar() {
   try {
     await q('DELETE FROM sesiones WHERE vence < ?', [Date.now()]);
     await q('DELETE FROM posiciones WHERE ts < ?', [Date.now() - 30 * DIA]);
+    await q('DELETE FROM avisos_push WHERE ts < ?', [Date.now() - 3 * DIA]);
   } catch (e) { console.error('Limpieza:', e.message); }
 }
 
@@ -587,12 +654,16 @@ async function arrancar() {
 
   await limpiar();
   setInterval(limpiar, 6 * 60 * MIN).unref();
+  // Los avisos automáticos los manda un solo servidor (el publicado, con AVISOS_PUSH=1),
+  // para que una copia de desarrollo conectada a la misma base no los duplique.
+  if (AVISOS_AUTOMATICOS) setInterval(revisarAvisos, MIN / 2).unref();
   // En el servidor de producción se define HOST=127.0.0.1 para que solo nginx llegue al proceso.
   servidor.listen(PORT, process.env.HOST || undefined, () => {
     console.log(`Sistema de Tránsito SMT escuchando en http://localhost:${PORT}`);
     console.log(`  Base de datos: ${enSupabase ? 'Supabase (DATABASE_URL)' : 'Postgres embebido local en data/pg (falta DATABASE_URL)'}`);
     console.log(`  Ingreso: ${auth.configurado ? 'Supabase Auth' : 'SIN CONFIGURAR (faltan URL y clave de servicio de Supabase)'}${ADMINS_INICIALES.length ? ` · ${ADMINS_INICIALES.length} administrador(es) inicial(es) en ADMIN_EMAIL` : ''}`);
     console.log(`  Fotos: ${enStorage ? 'Supabase Storage' : 'carpeta local data/fotos'}`);
+    console.log(`  Avisos push: ${!push.configurado ? 'sin configurar (faltan las claves VAPID)' : AVISOS_AUTOMATICOS ? 'activos, con avisos automáticos de turnos' : 'activos, sin avisos automáticos (falta AVISOS_PUSH=1)'}`);
     console.log(`  Asistente IA: ${asistente.configurado ? 'activo (' + asistente.MODELO + ')' : 'sin configurar (falta OPENROUTER_API_KEY)'}`);
   });
 }

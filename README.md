@@ -24,6 +24,9 @@ Variables en `.env.local` (no se sube al repositorio):
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Verificar email y contraseña contra Supabase Auth. |
 | `ADMIN_EMAIL` | Email (o varios, separados por coma) que se autoriza solo como administrador en su primer ingreso. |
 | `OPENROUTER_API_KEY` | Activa el asistente con IA del panel. Sin ella, la solapa avisa que no está configurado. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Par de claves para las notificaciones push. Se genera una sola vez con `npx web-push generate-vapid-keys`. Si se cambia, todos tienen que volver a activar los avisos. |
+| `VAPID_SUBJECT` | Dirección `https://` del sitio publicado (la piden los servicios de push). |
+| `AVISOS_PUSH` | `1` solo en el servidor publicado: es el que manda los avisos automáticos de turnos. En desarrollo se deja sin definir para no duplicarlos. |
 | `OPENROUTER_MODEL` | Opcional. Modelo a usar; por defecto `anthropic/claude-sonnet-5.5`. |
 
 En el servidor publicado estas variables van en su archivo de entorno y hay que reiniciar el servicio para que las tome.

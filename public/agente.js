@@ -1,7 +1,7 @@
 // App del agente: turno del día, fichaje con geolocalización, confirmación horaria e incidentes.
 let yo, turnos = [], desfase = 0, pos = null, errorGps = null, mapa, capas, avisado = null, ocupado = false, mensaje = null;
 let vigilancia = null, relojHasta = null, ultimaCarga = 0, ultimoAviso = 0, audio = null, candado = null, promptInstalar = null;
-const ES_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const ES_IOS = ES_IPHONE;
 const ACTIVOS = ['en_puesto', 'confirmacion_vencida', 'sin_salida'];
 const ahora = () => Date.now() + desfase;
 
@@ -227,10 +227,38 @@ async function pantallaEncendida() {
   } else if (!enCurso && candado) candado.release().catch(() => {});
 }
 
+// ---------- avisos en el celular (push) ----------
+async function pintarAvisos(error) {
+  const caja = $('#avisos');
+  const e = await pushEstado(yo.push).catch(() => 'nodisp');
+  caja.hidden = e === 'nodisp';
+  caja.className = 'tarjeta instalar' + (e === 'activo' ? ' discreta' : '');
+  const err = error ? `<p class="err">${esc(error)}</p>` : '';
+  if (e === 'activo') {
+    caja.innerHTML = `<div class="fila"><span>🔔 Avisos activados en este celular</span><button class="chico" id="b-probar">Probar</button></div>${err}`;
+    $('#b-probar').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { await api('/api/push/prueba', 'POST'); ev.target.textContent = 'Enviado'; } catch (x) { pintarAvisos(x.message); }
+    };
+  } else if (e === 'inactivo') {
+    caja.innerHTML = `<b>Activá los avisos en tu celular</b>
+      <p>Te avisamos cuando empieza el turno y cada vez que toca confirmar presencia, aunque tengas la pantalla bloqueada o la app cerrada.</p>
+      ${err}<div class="acciones"><button class="pri" id="b-avisos">Activar avisos</button></div>`;
+    $('#b-avisos').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { await pushActivar(yo.push); pintarAvisos(); } catch (x) { pintarAvisos(x.message); }
+    };
+  } else if (e === 'bloqueado') {
+    caja.innerHTML = '<b>Los avisos están bloqueados</b><p>Para recibirlos, entrá a los permisos de esta página (el ícono a la izquierda de la dirección, o Ajustes → Notificaciones si la tenés instalada), permití las <b>Notificaciones</b> y volvé a abrirla.</p>';
+  } else if (e === 'instalar') {
+    caja.innerHTML = '<b>Avisos en iPhone</b><p>Para recibir avisos con la pantalla bloqueada, primero instalá la app: tocá <b>Compartir</b> en Safari, elegí <b>Agregar a inicio</b> y abrila desde el ícono nuevo.</p>';
+  }
+}
+
 // ---------- instalar como app ----------
 function pintarInstalar() {
   const caja = $('#instalar');
-  const yaInstalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const yaInstalada = ES_APP;
   if (yaInstalada || localStorage.getItem('transito-instalar') === 'no' || (!promptInstalar && !ES_IOS)) { caja.hidden = true; return; }
   caja.hidden = false;
   caja.innerHTML = `<b>Instalá la app en tu celular</b>
@@ -242,7 +270,6 @@ function pintarInstalar() {
 }
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); promptInstalar = e; pintarInstalar(); });
 window.addEventListener('appinstalled', () => { promptInstalar = null; pintarInstalar(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // El sonido solo se puede usar después de que la persona toque la pantalla al menos una vez.
 document.addEventListener('pointerdown', () => { try { audio = audio || new AudioContext(); audio.resume(); } catch {} });
 
@@ -314,5 +341,6 @@ function prepararIncidentes() {
   setTimeout(enviarPosicion, 8000);
   setInterval(tic, 1000);
   pintarInstalar();
+  pintarAvisos();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { cargar(); enviarPosicion(); } });
 })();

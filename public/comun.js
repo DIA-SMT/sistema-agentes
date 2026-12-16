@@ -47,7 +47,46 @@ function distanciaM(lat1, lng1, lat2, lng2) {
   return Math.round(2 * 6371000 * Math.asin(Math.sqrt(a)));
 }
 
+// ---------- notificaciones push ----------
+const ES_IPHONE = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const ES_APP = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const swListo = 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').catch(() => null) : Promise.resolve(null);
+
+// 'activo' | 'inactivo' | 'bloqueado' | 'instalar' (iPhone: primero hay que instalar la app) | 'nodisp'
+async function pushEstado(clave) {
+  if (!clave) return 'nodisp';
+  if (!('PushManager' in window) || !('Notification' in window)) return ES_IPHONE && !ES_APP ? 'instalar' : 'nodisp';
+  if (Notification.permission === 'denied') return 'bloqueado';
+  const reg = await swListo;
+  if (!reg) return 'nodisp';
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub || Notification.permission !== 'granted') return 'inactivo';
+  // Se vuelve a informar al servidor: así el dispositivo queda a nombre de quien tiene la sesión abierta.
+  await api('/api/push/suscribir', 'POST', sub.toJSON()).catch(() => {});
+  return 'activo';
+}
+
+// Hay que llamarla desde un toque o clic: el navegador pide el permiso en ese momento.
+async function pushActivar(clave) {
+  if (await Notification.requestPermission() !== 'granted') throw new Error('No diste permiso para las notificaciones.');
+  const reg = await swListo;
+  if (!reg) throw new Error('Este navegador no permite notificaciones.');
+  const relleno = '='.repeat((4 - clave.length % 4) % 4);
+  const bytes = Uint8Array.from(atob((clave + relleno).replace(/-/g, '+').replace(/_/g, '/')), (x) => x.charCodeAt(0));
+  const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+  await api('/api/push/suscribir', 'POST', sub.toJSON());
+}
+
+async function pushDesactivar() {
+  const reg = await swListo;
+  const sub = await reg?.pushManager?.getSubscription();
+  if (!sub) return;
+  await api('/api/push/baja', 'POST', { endpoint: sub.endpoint }).catch(() => {});
+  await sub.unsubscribe().catch(() => {});
+}
+
 async function salir() {
+  await pushDesactivar().catch(() => {}); // este dispositivo deja de recibir avisos de esta persona
   await api('/api/logout', 'POST').catch(() => {});
   location.href = '/';
 }

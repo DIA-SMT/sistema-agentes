@@ -460,6 +460,26 @@ function verAsistente() {
   pintarCharla();
 }
 
+// ---------- avisos push en este dispositivo ----------
+async function pintarPush() {
+  const b = $('#b-push');
+  const e = await pushEstado(yo.push).catch(() => 'nodisp');
+  b.hidden = e === 'nodisp' || e === 'instalar';
+  b.disabled = e === 'bloqueado';
+  b.innerHTML = e === 'activo' ? '🔔<span> Avisos: sí</span>' : e === 'bloqueado' ? '🔕<span> Avisos bloqueados</span>' : '🔔<span> Activar avisos</span>';
+  b.setAttribute('aria-label', e === 'activo' ? 'Avisos activados' : e === 'bloqueado' ? 'Avisos bloqueados' : 'Activar avisos');
+  b.title = e === 'activo' ? 'Este dispositivo recibe un aviso cuando un agente queda ausente, no confirma o entra un incidente. Tocá para desactivarlo.'
+    : e === 'bloqueado' ? 'Las notificaciones están bloqueadas para esta página. Se habilitan desde los permisos del navegador.'
+    : 'Recibí un aviso en este dispositivo cuando un agente queda ausente, no confirma o entra un incidente, aunque el panel esté cerrado.';
+  b.onclick = async () => {
+    try {
+      if (e === 'activo') { if (!confirm('¿Dejar de recibir avisos en este dispositivo?')) return; await pushDesactivar(); }
+      else { await pushActivar(yo.push); await api('/api/push/prueba', 'POST').catch(() => {}); }
+    } catch (x) { alert(x.message); }
+    pintarPush();
+  };
+}
+
 // ---------- arranque ----------
 const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incidentes: verIncidentes, asignaciones: verAsignaciones, puestos: verPuestos, personal: verPersonal, historial: verHistorial, asistente: verAsistente };
 
@@ -470,11 +490,15 @@ const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incident
 
   $('#tabs').querySelectorAll('button').forEach((b) => {
     b.onclick = () => {
-      $('#tabs .activo').classList.remove('activo'); b.classList.add('activo');
+      const antes = $('#tabs .activo');
+      antes.classList.remove('activo'); antes.removeAttribute('aria-current');
+      b.classList.add('activo'); b.setAttribute('aria-current', 'page');
+      b.scrollIntoView({ block: 'nearest', inline: 'center' });
       for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 's-' + b.dataset.t;
       VISTAS[b.dataset.t]();
     };
   });
+  pintarPush();
   $('#buscar').oninput = (e) => { busqueda = e.target.value; pintarVivo(); };
   $('#b-sonido').onclick = () => { sonido = !sonido; localStorage.setItem('transito-sonido', sonido ? 'si' : 'no'); pintarVivo(); bip(); };
   $('#f-inc').onchange = verIncidentes;

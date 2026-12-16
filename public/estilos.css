@@ -63,11 +63,26 @@ button.grande { width: 100%; padding: 16px; font-size: 18px; font-weight: 700; b
 .fab button { width: 100%; max-width: 492px; display: block; margin: 0 auto; padding: 13px; font-weight: 700; border-color: var(--rojo); color: var(--rojo); }
 
 /* ---- panel ---- */
-.panel { display: flex; flex-direction: column; height: 100%; }
-nav.tabs { display: flex; gap: 2px; background: #fff; border-bottom: 1px solid var(--borde); padding: 0 10px; overflow-x: auto; }
-nav.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 12px 14px; font-weight: 600; color: var(--gris); white-space: nowrap; }
-nav.tabs button.activo { color: var(--azul2); border-bottom-color: var(--azul2); }
-nav.tabs .cuenta { background: var(--rojo); color: #fff; border-radius: 99px; font-size: 11px; padding: 1px 7px; margin-left: 4px; }
+.panel { height: 100%; }
+/* Navegación: columna a la izquierda en pantallas anchas, barra con íconos en las angostas. */
+.panel { display: grid; grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.panel > .barra { grid-column: 1 / -1; }
+nav.tabs { display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; background: #fff; border-right: 1px solid var(--borde); overflow-y: auto; }
+nav.tabs button { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; border: 0; border-radius: 10px; background: none;
+  padding: 11px 12px; font-size: 15px; font-weight: 500; color: var(--azul); white-space: nowrap; position: relative; }
+nav.tabs svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+nav.tabs button:hover { background: var(--fondo); }
+nav.tabs button.activo { background: var(--smt-azul); color: #fff; font-weight: 600; box-shadow: 0 2px 6px rgba(0, 102, 255, .28); }
+nav.tabs button:focus-visible { outline: 3px solid var(--smt-celeste); outline-offset: 1px; }
+nav.tabs .cuenta { margin-left: auto; background: var(--rojo); color: #fff; border-radius: 99px; font-size: 12px; font-weight: 700; min-width: 22px; text-align: center; padding: 1px 6px; }
+nav.tabs button.activo .cuenta { background: #fff; color: var(--rojo); }
+@media (max-width: 1000px) {
+  .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+  nav.tabs { flex-direction: row; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--borde); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  nav.tabs::-webkit-scrollbar { display: none; }
+  nav.tabs button { flex: 1 0 auto; flex-direction: column; gap: 3px; width: auto; min-width: 78px; padding: 7px 10px; font-size: 12px; text-align: center; }
+  nav.tabs .cuenta { position: absolute; top: 3px; left: calc(50% + 6px); margin: 0; font-size: 11px; min-width: 18px; padding: 0 5px; }
+}
 main { flex: 1; min-height: 0; overflow: auto; }
 section[hidden] { display: none !important; }
 .vivo { display: grid; grid-template-columns: minmax(340px, 420px) 1fr; height: 100%; }
@@ -181,3 +196,15 @@ a.boton.pri { background: var(--azul2); color: #fff; }
 .instalar p { margin: 4px 0 12px; color: var(--gris); }
 .instalar .acciones { display: flex; gap: 8px; }
 .instalar .acciones button { flex: 1; padding: 10px; }
+
+/* ---- tarjeta de avisos del agente ---- */
+.instalar.discreta { border-color: var(--borde); padding: 10px 14px; font-size: 14px; }
+.instalar .fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.instalar .err { color: #991b1b; margin: 0 0 10px; }
+.barra button { white-space: nowrap; flex: none; }
+@media (max-width: 1000px) {
+  /* Pista de que la barra de secciones sigue hacia la derecha. */
+  nav.tabs { padding-right: 28px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); }
+}
+@media (max-width: 700px) { .panel .barra .quien { display: none; } .panel .barra h1 { margin-right: auto; overflow: hidden; text-overflow: ellipsis; } }
+@media (max-width: 700px) { #b-push span { display: none; } }

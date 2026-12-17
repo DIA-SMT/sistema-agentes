@@ -87,7 +87,8 @@ main { flex: 1; min-height: 0; overflow: auto; }
 section[hidden] { display: none !important; }
 .vivo { display: grid; grid-template-columns: minmax(340px, 420px) 1fr; height: 100%; }
 .vivo .lista { overflow: auto; padding: 12px; border-right: 1px solid var(--borde); background: #fff; }
-#mapa { height: 100%; min-height: 320px; z-index: 0; }
+.mapa-caja { position: relative; min-height: 320px; min-width: 0; }
+#mapa { height: 100%; z-index: 0; }
 .resumen { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .resumen button { padding: 4px 10px; font-size: 13px; border-radius: 99px; }
 .resumen button.activo { background: var(--azul2); color: #fff; border-color: var(--azul2); }
@@ -127,7 +128,9 @@ dialog .acciones { display: flex; justify-content: flex-end; gap: 8px; margin-to
 @media (max-width: 800px) {
   .vivo { grid-template-columns: 1fr; grid-template-rows: 45vh auto; height: auto; }
   .vivo .lista { order: 2; border-right: 0; }
-  #mapa { order: 1; height: 45vh; }
+  .mapa-caja { order: 1; height: 45vh; }
+  .vivo.sin-lista { grid-template-rows: 1fr; height: 100%; }
+  .vivo.sin-lista .mapa-caja { height: 100%; }
   .barra .quien span, .barra h1 span { display: none; }
 }
 
@@ -257,3 +260,45 @@ h3.dia { font-size: 13px; font-weight: 600; color: var(--gris); text-transform: 
 .item .llegar { display: inline-block; margin-top: 8px; font-weight: 600; color: var(--azul2); text-decoration: none; }
 .anteriores li { display: block; }
 .anteriores li small { display: block; }
+
+/* ---- en vivo: más lugar para el mapa ---- */
+.vivo.sin-lista { grid-template-columns: 1fr; }
+.vivo.sin-lista .lista { display: none; }
+.flot { position: absolute; z-index: 500; background: #fff; border: 1px solid var(--borde); border-radius: 10px; box-shadow: 0 2px 8px rgba(10, 30, 61, .18); }
+button.flot { padding: 7px 12px; font-weight: 600; font-size: 13px; }
+#b-lista { top: 10px; left: 10px; }
+#b-encuadrar { top: 10px; right: 10px; }
+#leyenda { left: 10px; bottom: 10px; max-width: calc(100% - 70px); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; font-size: 13px; }
+#leyenda button { display: flex; align-items: center; gap: 6px; border: 1px solid transparent; background: none; border-radius: 99px; padding: 3px 9px; font-size: 13px; }
+#leyenda button:hover { background: var(--fondo); }
+#leyenda button.activo { border-color: var(--azul2); background: #e8f1ff; }
+#leyenda i, .et-ag i { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+#leyenda span { padding: 3px 8px; color: var(--gris); border-left: 1px solid var(--borde); }
+#mapa .leaflet-tile-pane { filter: saturate(.45) brightness(1.04); } /* el fondo más apagado: resaltan los puestos y agentes */
+
+/* Etiqueta de cada puesto con sus agentes de hoy */
+.et-caja, .ag-caja { background: none; border: 0; }
+.et { position: absolute; left: 0; top: 10px; transform: translateX(-50%); white-space: nowrap; background: #fff; border: 1px solid var(--borde); border-top: 4px solid var(--c);
+  border-radius: 8px; padding: 4px 7px 5px; box-shadow: 0 2px 8px rgba(10, 30, 61, .22); font: 12px/1.3 "Poppins", system-ui, sans-serif; color: var(--texto); }
+.et > b { display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.et-n { display: none; margin-left: 5px; background: var(--c); color: #fff; border-radius: 99px; padding: 0 6px; font-weight: 700; }
+.et-ag button { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: none; padding: 2px 3px; border-radius: 5px; font-size: 12px; text-align: left; }
+.et-ag button:hover { background: var(--fondo); }
+.et-ag small { color: var(--gris); margin-left: auto; padding-left: 8px; }
+#mapa.lejos .et-ag { display: none; }
+#mapa.lejos .et-n { display: inline-block; }
+#mapa.lejos .et > b { max-width: 110px; }
+.leaflet-marker-icon.et-caja:hover { z-index: 2000 !important; }
+/* Posición real de cada agente */
+.ag { width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; color: #fff; font: 700 11px/26px "Poppins", system-ui, sans-serif; text-align: center; box-shadow: 0 1px 5px rgba(0, 0, 0, .45); cursor: pointer; }
+
+/* Menú angosto: solo íconos */
+#b-menu { font-size: 17px; padding: 3px 9px; }
+@media (min-width: 1001px) {
+  .panel.angosto { grid-template-columns: 64px minmax(0, 1fr); }
+  .panel.angosto nav.tabs { padding: 14px 8px; }
+  .panel.angosto nav.tabs button { justify-content: center; padding: 11px 0; }
+  .panel.angosto nav.tabs button span { display: none; }
+  .panel.angosto nav.tabs .cuenta { position: absolute; top: 2px; right: 2px; margin: 0; font-size: 11px; min-width: 18px; padding: 0 5px; }
+}
+@media (max-width: 1000px) { #b-menu { display: none; } #leyenda span { display: none; } }

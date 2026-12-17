@@ -16,6 +16,7 @@
 <body>
   <div class="panel">
     <header class="barra">
+      <button class="chico" id="b-menu" title="Achicar o agrandar el menú" aria-label="Achicar o agrandar el menú">☰</button>
       <picture class="logo">
         <source media="(max-width: 700px)" srcset="/marca/smt-isotipo.png">
         <img src="/marca/smt-horizontal.png" alt="Ciudad San Miguel de Tucumán">
@@ -46,7 +47,12 @@
           <div class="resumen" id="resumen"></div>
           <div id="turnos"></div>
         </div>
-        <div id="mapa"></div>
+        <div class="mapa-caja">
+          <div id="mapa"></div>
+          <button class="flot" id="b-lista"></button>
+          <button class="flot" id="b-encuadrar" title="Encuadrar todos los puestos y agentes">⤢ Ver todo</button>
+          <div class="flot" id="leyenda"></div>
+        </div>
       </section>
       <section id="s-incidentes" hidden><div class="contenido">
         <div class="encabezado"><h2>Incidentes</h2>

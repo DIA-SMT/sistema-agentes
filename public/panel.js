@@ -6,8 +6,10 @@ const ORDEN = ['ausente', 'fuera', 'confirmacion_vencida', 'sin_salida', 'por_in
 const NOMBRE_INC = { abierto: ['Abierto', '#dc2626'], en_curso: ['En curso', '#d97706'], resuelto: ['Resuelto', '#15803d'] };
 
 // ---------- en vivo ----------
+let menuAngosto = localStorage.getItem('transito-menu') === 'angosto', sinLista = localStorage.getItem('transito-lista') === 'no';
 const ALERTAN = ['ausente', 'fuera', 'confirmacion_vencida', 'sin_salida', 'no_se_presento'];
 const claveTurno = (t) => `${t.asignacion_id}|${t.fecha}`;
+let visibles = [];
 let previos = null, incPrevios = null, alertas = [], busqueda = '', audio = null;
 const alertasVistas = new Set(); // para animar cada aviso solo la primera vez
 let sonido = localStorage.getItem('transito-sonido') !== 'no';
@@ -75,10 +77,18 @@ function pintarVivo() {
   $('#resumen').innerHTML = `<button data-e="" class="${filtro ? '' : 'activo'}">Todos ${estado.turnos.length}</button>` +
     ORDEN.filter((e) => cuenta[e]).map((e) => `<button data-e="${e}" class="${filtro === e ? 'activo' : ''}">${ESTADOS[e][0]} ${cuenta[e]}</button>`).join('');
   $('#resumen').querySelectorAll('button').forEach((b) => { b.onclick = () => { filtro = b.dataset.e || null; pintarVivo(); }; });
+  // Sobre el mapa: los mismos filtros (sirven de referencia de colores) y cuántos puestos están cubiertos.
+  const conTurno = estado.puestos.filter((x) => x.requeridos), cubiertos = conTurno.filter((x) => x.presentes >= x.requeridos).length;
+  $('#leyenda').innerHTML = ORDEN.filter((e) => cuenta[e]).map((e) => `<button data-e="${e}" class="${filtro === e ? 'activo' : ''}"><i style="background:${ESTADOS[e][1]}"></i>${ESTADOS[e][0]} <b>${cuenta[e]}</b></button>`).join('')
+    + (filtro ? '<button data-e="">Ver todos</button>' : '')
+    + (conTurno.length ? `<span>Puestos con turno ahora: <b>${cubiertos} de ${conTurno.length}</b> cubiertos</span>` : '');
+  $('#leyenda').hidden = !estado.turnos.length;
+  $('#leyenda').querySelectorAll('button').forEach((b) => { b.onclick = () => { filtro = b.dataset.e || null; pintarVivo(); }; });
+  $('#b-lista').textContent = sinLista ? `▶ Ver agentes (${estado.turnos.length})` : '◀ Ocultar lista';
 
   const sinAcentos = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const q = sinAcentos(busqueda.trim());
-  const lista = estado.turnos
+  const lista = visibles = estado.turnos
     .filter((t) => !filtro || estadoDe(t) === filtro)
     .filter((t) => !q || sinAcentos(`${t.agente.nombre} ${t.agente.legajo} ${t.puesto.nombre}`).includes(q))
     .sort((a, b) => ORDEN.indexOf(estadoDe(a)) - ORDEN.indexOf(estadoDe(b)) || a.inicio - b.inicio);
@@ -156,34 +166,66 @@ function abrirDetalle(t) {
   dlg.showModal();
 }
 
+const iniciales = (n) => n.trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+const nombreCorto = (n) => { const x = n.trim().split(/\s+/); return x.length > 1 ? `${x[0]} ${x.at(-1)[0]}.` : x[0]; };
+let limitesMapa = [];
+const encuadrar = () => { if (limitesMapa.length) mapa.fitBounds(limitesMapa, { padding: [70, 70], maxZoom: 16 }); };
+
+// El mapa muestra dónde tiene que haber alguien (etiqueta de cada puesto con sus agentes de hoy)
+// y dónde está cada uno de verdad (círculo con sus iniciales, unido al puesto si está lejos).
 function pintarMapa() {
   if (!window.L) { $('#mapa').innerHTML = '<div class="vacio">No se pudo cargar el mapa (sin conexión a internet).</div>'; return; }
   if (!mapa) {
-    mapa = L.map('mapa').setView(CENTRO_SMT, 14);
+    mapa = L.map('mapa', { zoomControl: false }).setView(CENTRO_SMT, 14);
+    L.control.zoom({ position: 'bottomright' }).addTo(mapa);
     L.tileLayer(...CAPA_MAPA).addTo(mapa);
     capas = L.layerGroup().addTo(mapa);
+    const porZoom = () => $('#mapa').classList.toggle('lejos', mapa.getZoom() < 14);
+    mapa.on('zoomend', porZoom); porZoom();
+    $('#mapa').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-k]');
+      const t = b && estado.turnos.find((x) => claveTurno(x) === b.dataset.k);
+      if (t) abrirDetalle(t);
+    });
   }
   capas.clearLayers();
-  const limites = [];
+  const conTurno = [], todos = [];
+  const delDia = visibles.filter((t) => !['finalizado', 'no_se_presento'].includes(t.estado));
+
   for (const p of estado.puestos) {
+    const suyos = delDia.filter((t) => t.puesto.id === p.id).sort((a, b) => a.inicio - b.inicio);
     const color = !p.requeridos ? '#64748b' : p.presentes >= p.requeridos ? '#15803d' : p.presentes ? '#d97706' : '#dc2626';
-    L.circle([p.lat, p.lng], { radius: p.radio, color, weight: 2, fillOpacity: .15 }).addTo(capas)
-      .bindTooltip(`<b>${esc(p.nombre)}</b><br>${p.requeridos ? `${p.presentes} de ${p.requeridos} agente(s) en el puesto` : 'Sin turno en este momento'}`);
-    limites.push([p.lat, p.lng]);
+    L.circle([p.lat, p.lng], { radius: p.radio, color, weight: 2, fillOpacity: suyos.length ? .18 : .06, dashArray: suyos.length ? null : '4 5' }).addTo(capas)
+      .bindTooltip(`<b>${esc(p.nombre)}</b><br>${p.requeridos ? `${p.presentes} de ${p.requeridos} agente(s) en el puesto` : suyos.length ? 'Tiene turnos hoy, ninguno en este momento' : 'Sin turnos hoy'}`);
+    todos.push([p.lat, p.lng]);
+    if (!suyos.length) continue;
+    conTurno.push([p.lat, p.lng]);
+    const filas = suyos.map((t) => {
+      const e = estadoDe(t);
+      return `<button data-k="${claveTurno(t)}"><i style="background:${ESTADOS[e][1]}"></i>${esc(nombreCorto(t.agente.nombre))} <small>${t.estado === 'programado' ? t.hora_inicio : ESTADOS[e][0]}</small></button>`;
+    }).join('');
+    L.marker([p.lat, p.lng], { zIndexOffset: p.presentes >= p.requeridos ? 0 : 500, keyboard: false,
+      icon: L.divIcon({ className: 'et-caja', iconSize: [0, 0], html: `<div class="et" style="--c:${color}"><b>${esc(p.nombre)}</b><span class="et-n">${suyos.length}</span><div class="et-ag">${filas}</div></div>` }) }).addTo(capas);
   }
-  for (const t of estado.turnos) {
-    if (!t.pos || !t.pos.vigente || ['finalizado', 'programado', 'no_se_presento'].includes(t.estado)) continue;
-    const e = estadoDe(t);
-    L.circleMarker([t.pos.lat, t.pos.lng], { radius: 8, color: '#fff', weight: 2, fillColor: ESTADOS[e][1], fillOpacity: 1 }).addTo(capas)
-      .bindTooltip(`<b>${esc(t.agente.nombre)}</b><br>${ESTADOS[e][0]} · ${esc(t.puesto.nombre)}<br>${hace(t.pos.ts, estado.ahora)}`);
-    limites.push([t.pos.lat, t.pos.lng]);
+
+  for (const t of delDia) {
+    if (!t.pos || !t.pos.vigente || t.estado === 'programado') continue;
+    const e = estadoDe(t), col = ESTADOS[e][1];
+    if (t.pos.dist > t.puesto.radio) L.polyline([[t.pos.lat, t.pos.lng], [t.puesto.lat, t.puesto.lng]], { color: col, weight: 2, dashArray: '5 6', opacity: .8 }).addTo(capas);
+    L.marker([t.pos.lat, t.pos.lng], { zIndexOffset: 1000,
+      icon: L.divIcon({ className: 'ag-caja', iconSize: [30, 30], iconAnchor: [15, 15], html: `<div class="ag" style="background:${col}" data-k="${claveTurno(t)}">${esc(iniciales(t.agente.nombre))}</div>` }) }).addTo(capas)
+      .bindTooltip(`<b>${esc(t.agente.nombre)}</b><br>${ESTADOS[e][0]} · a ${metros(t.pos.dist)} de ${esc(t.puesto.nombre)}<br>${hace(t.pos.ts, estado.ahora)}`);
+    conTurno.push([t.pos.lat, t.pos.lng]);
   }
+
   for (const i of estado.incidentes) {
     if (i.lat == null) continue;
     L.marker([i.lat, i.lng], { icon: L.divIcon({ className: '', html: '<div style="font-size:22px;line-height:1">⚠️</div>', iconSize: [24, 24], iconAnchor: [12, 12] }) })
       .addTo(capas).bindTooltip(`<b>${esc(i.tipo)}</b><br>${esc(i.agente)} · ${hace(i.ts, estado.ahora)}`);
   }
-  if (!encuadrado && limites.length) { mapa.fitBounds(limites, { padding: [40, 40], maxZoom: 16 }); encuadrado = true; }
+  // Se encuadra lo que importa hoy; si no hay turnos, todos los puestos.
+  limitesMapa = conTurno.length ? conTurno : todos;
+  if (!encuadrado && limitesMapa.length) { encuadrar(); encuadrado = true; }
 }
 
 // ---------- incidentes ----------
@@ -675,6 +717,17 @@ const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incident
     };
   });
   pintarPush();
+  // Menú y lista plegables: se recuerda la elección en este navegador.
+  const ajustar = () => {
+    $('.panel').classList.toggle('angosto', menuAngosto);
+    $('#s-vivo').classList.toggle('sin-lista', sinLista);
+    setTimeout(() => mapa?.invalidateSize(), 0);
+  };
+  $('#tabs').querySelectorAll('button').forEach((b) => { b.title = b.querySelector('span').textContent; });
+  $('#b-menu').onclick = () => { menuAngosto = !menuAngosto; localStorage.setItem('transito-menu', menuAngosto ? 'angosto' : 'ancho'); ajustar(); };
+  $('#b-lista').onclick = () => { sinLista = !sinLista; localStorage.setItem('transito-lista', sinLista ? 'no' : 'si'); ajustar(); pintarVivo(); };
+  $('#b-encuadrar').onclick = encuadrar;
+  ajustar();
   $('#buscar').oninput = (e) => { busqueda = e.target.value; pintarVivo(); };
   $('#b-sonido').onclick = () => { sonido = !sonido; localStorage.setItem('transito-sonido', sonido ? 'si' : 'no'); pintarVivo(); bip(); };
   $('#f-inc').onchange = verIncidentes;

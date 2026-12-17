@@ -29,7 +29,8 @@
   </div>
   <script>
     const ir = (u) => { location.href = u.rol === 'agente' ? '/agente.html' : '/panel.html'; };
-    fetch('/api/yo').then((r) => r.ok && r.json().then(ir));
+    // Sin conexión, si ya se había usado en este celular, se abre la app igual con lo que quedó guardado.
+    fetch('/api/yo').then((r) => r.ok && r.json().then(ir), () => { if (localStorage.getItem('transito-yo')) location.href = '/agente.html'; });
     document.getElementById('f').addEventListener('submit', async (e) => {
       e.preventDefault();
       const err = document.getElementById('err');
@@ -42,6 +43,7 @@
       const d = await r.json().catch(() => ({}));
       if (r.ok) ir(d); else err.textContent = d.error || 'No se pudo ingresar.';
     });
+    navigator.serviceWorker?.register('/sw.js').catch(() => {});
   </script>
 </body>
 </html>

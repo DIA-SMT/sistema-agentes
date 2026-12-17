@@ -1,27 +1,64 @@
-// App del agente: turno del día, fichaje con geolocalización, confirmación horaria e incidentes.
-let yo, turnos = [], desfase = 0, pos = null, errorGps = null, mapa, capas, avisado = null, ocupado = false, mensaje = null;
-let vigilancia = null, relojHasta = null, ultimaCarga = 0, ultimoAviso = 0, audio = null, candado = null, promptInstalar = null;
+// App del agente: turno del día, checklist, fichaje con geolocalización, confirmación horaria e incidentes.
+// Funciona sin conexión: los turnos quedan guardados en el celular, el estado se calcula acá (reglas.js)
+// y todo lo que hace el agente pasa por una cola (cola.js) que se envía cuando hay señal.
+let yo, turnos = [], crudos = [], despues = [], pendientes = [], desfase = 0, enLinea = true;
+let pos = null, errorGps = null, vigilancia = null, ultimoIntentoGps = 0;
+let mapa, capas, verMapa = localStorage.getItem('transito-ver-mapa') === 'si';
+let avisado = null, ocupado = false, mensaje = null, relojHasta = null, ultimoAviso = 0, audio = null, candado = null, promptInstalar = null;
+let ultimoContacto = 0, ultimosProximos = 0, ultimaPos = null, fueraDesde = null, alejado = null, firma = '';
+let bateria = null, avisosEstado = null;
 const ES_IOS = ES_IPHONE;
-const ACTIVOS = ['en_puesto', 'confirmacion_vencida', 'sin_salida'];
+const ACTIVOS = ['en_puesto', 'confirmacion_vencida', 'sin_salida'], EN_CURSO = ['en_puesto', 'confirmacion_vencida'];
 const ahora = () => Date.now() + desfase;
+const leerLS = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const claveDe = (t) => `${t.asignacion_id}|${t.fecha}`;
+
+// Reemplaza el contenido solo si cambió: así no se pierde un toque justo cuando llega una ubicación nueva.
+function poner(caja, html) {
+  if (caja.htmlActual === html) return false;
+  caja.htmlActual = html; caja.innerHTML = html;
+  return true;
+}
 
 function turnoActual() {
   return turnos.find((t) => ACTIVOS.includes(t.estado))
     || turnos.find((t) => t.estado === 'por_iniciar' || t.estado === 'ausente')
+    || turnos.find((t) => t.estado === 'cerrado_auto' && ahora() < t.fin)
     || turnos.find((t) => t.estado === 'programado')
     || null;
 }
 
+// Junta lo último que mandó el servidor con lo que todavía no se envió y calcula el estado de cada turno.
+function recalcular() {
+  const n = ahora(), d = new Date(n), hoy = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, medianoche = new Date(`${hoy}T00:00:00`).getTime();
+  const todos = new Map([...despues, ...crudos].map((t) => [claveDe(t), t]));
+  turnos = [...todos.values()]
+    .filter((t) => t.fecha === hoy || (t.inicio < n && t.fin > medianoche && t.fin > n - 2 * 3600000))
+    .map((t) => {
+      const h = { ...t, confirmaciones: [...t.confirmaciones] };
+      const espera = pendientes.filter((x) => x.tipo === 'fichaje' && x.datos.asignacion_id === t.asignacion_id && x.datos.fecha === t.fecha);
+      for (const { ts, datos } of espera) {
+        if (datos.tipo === 'salida') h.salida = h.salida || ts;
+        else if (!Reglas.dentroParaFichar(distanciaM(datos.lat, datos.lng, t.puesto.lat, t.puesto.lng), datos.precision, t.puesto.radio, yo.cfg)) continue;
+        else if (datos.tipo === 'entrada') h.entrada = h.entrada || ts;
+        else h.confirmaciones.push(ts);
+      }
+      return { ...h, ...Reglas.estadoTurno(h, n, yo.cfg), espera: espera.length };
+    })
+    .sort((a, b) => a.inicio - b.inicio);
+}
+
 // ---------- ubicación ----------
+function llegoPos(p) {
+  pos = { lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), ts: Date.now() };
+  errorGps = null;
+  pintar();
+}
+const falloGps = (e) => { errorGps = e.code === 1 ? 'permiso' : posFresca() ? null : 'senal'; pintar(); };
 function iniciarGps() {
   if (!navigator.geolocation) { errorGps = 'nodisp'; return pintar(); }
   if (vigilancia != null) navigator.geolocation.clearWatch(vigilancia);
-  vigilancia = navigator.geolocation.watchPosition((p) => {
-    pos = { lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), ts: Date.now() };
-    errorGps = null;
-    pintar();
-  }, (e) => { errorGps = e.code === 1 ? 'permiso' : 'senal'; pintar(); },
-  { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  vigilancia = navigator.geolocation.watchPosition(llegoPos, falloGps, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
 }
 
 function ayudaGps() {
@@ -36,99 +73,209 @@ function ayudaGps() {
 }
 
 const posFresca = () => pos && Date.now() - pos.ts < 120000;
+const distanciaA = (t) => (pos ? distanciaM(pos.lat, pos.lng, t.puesto.lat, t.puesto.lng) : null);
+const lecturaDe = (t) => (posFresca() ? Reglas.lecturaPerimetro(distanciaA(t), pos.precision, t.puesto.radio, yo.cfg) : null);
 
-async function enviarPosicion() {
-  const t = turnoActual();
-  if (t && ACTIVOS.includes(t.estado) && posFresca()) await api('/api/agente/posicion', 'POST', pos).catch(() => {});
+// ---------- datos y envíos ----------
+function recibir(d) {
+  crudos = d.turnos;
+  if (d.despues) { despues = d.despues; ultimosProximos = Date.now(); }
+  desfase = d.ahora - Date.now();
+  ultimoContacto = Date.now(); enLinea = true;
+  localStorage.setItem('transito-turnos', JSON.stringify({ usuario: yo.id, turnos: crudos, despues, desfase }));
 }
 
-// ---------- datos ----------
 async function cargar() {
-  try {
-    const d = await api('/api/agente/turnos');
-    turnos = d.turnos;
-    desfase = d.ahora - Date.now();
-    ultimaCarga = Date.now();
-    if (mensaje?.[2]) mensaje = null; // volvió la conexión: se quita el aviso
-  } catch (e) { mensaje = ['mal', 'Sin conexión con el servidor. Reintentando…', true]; }
+  ultimoContacto = Date.now();
+  try { recibir(await api('/api/agente/turnos' + (Date.now() - ultimosProximos > 3600000 ? '?proximos=1' : ''), 'GET', null, 20)); }
+  catch (e) { if (e.sinRed) enLinea = false; }
   pintar();
   pantallaEncendida();
+}
+
+const resultados = new Map(); // identificador del envío -> respuesta del servidor
+const aMano = new Set();      // envíos que la persona está esperando en pantalla
+let enviando = null;
+
+// Guarda en el celular algo que pasó recién. Devuelve su identificador.
+async function anotar(tipo, datos) {
+  const ts = Math.round(ahora());
+  try {
+    const uid = await colaAgregar(yo.id, tipo, ts, datos);
+    pendientes = await colaLeer(yo.id);
+    return uid;
+  } catch {
+    // Navegador que no deja guardar (modo incógnito, por ejemplo): se manda directo.
+    const uid = crypto.randomUUID();
+    const d = await api('/api/agente/sincronizar', 'POST', { usuario: yo.id, items: [{ uid, tipo, ts, datos }] });
+    resultados.set(uid, d.resultados[0]); recibir(d);
+    return uid;
+  }
+}
+
+function enviarPendientes() {
+  enviando ??= (async () => {
+    ultimoContacto = Date.now();
+    const antes = enLinea;
+    try {
+      const r = await colaEnviar(yo.id);
+      pendientes = await colaLeer(yo.id);
+      if (r.estado === 'sesion') { location.href = '/'; return; }
+      for (const x of r.resultados) {
+        resultados.set(x.uid, x);
+        if (!x.ok && x.tipo !== 'posicion' && !aMano.has(x.uid)) mensaje = ['mal', `Un registro guardado no fue aceptado: ${x.error}`];
+      }
+      if (r.respuesta) recibir(r.respuesta);
+      if (r.estado === 'sinred') {
+        enLinea = false;
+        (await swListo)?.sync?.register('cola').catch(() => {}); // Android lo reintenta aunque se cierre la app
+      } else if (!antes) {
+        const n = r.resultados.filter((x) => x.ok && x.tipo !== 'posicion').length;
+        if (n && mensaje?.[0] !== 'mal') mensaje = ['ok', `Volvió la conexión: se ${n > 1 ? `enviaron ${n} registros guardados` : 'envió el registro guardado'}.`];
+        if (r.resultados.some((x) => x.tipo === 'incidente')) cargarIncidentes();
+      }
+    } catch (e) { console.error(e); } finally { enviando = null; }
+    pintar();
+    pantallaEncendida();
+  })();
+  return enviando;
+}
+
+// Anota algo y trata de mandarlo ya. Devuelve la respuesta del servidor, o null si quedó guardado para después.
+async function anotarYEnviar(tipo, datos) {
+  const uid = await anotar(tipo, datos);
+  aMano.add(uid);
+  if (enviando) await enviando;
+  if (!resultados.has(uid)) await enviarPendientes();
+  return resultados.get(uid) || null;
+}
+
+// Cuándo mandar la posición: seguido si está afuera, cada minuto si se mueve y cada tres si está quieto en su puesto.
+function tocaPosicion(t) {
+  if (!posFresca() || !t || !EN_CURSO.includes(t.estado)) return false;
+  if (!ultimaPos) return true;
+  const l = lecturaDe(t), quieto = distanciaM(pos.lat, pos.lng, ultimaPos.lat, ultimaPos.lng) < 30;
+  const cada = l === 'fuera' ? (enLinea ? 20 : 60) : quieto ? 180 : 60;
+  return Date.now() - ultimaPos.enviada >= cada * 1000 || (l && l !== ultimaPos.lectura);
+}
+async function mandarPosicion(t) {
+  ultimaPos = { ...pos, lectura: lecturaDe(t), enviada: Date.now() };
+  await anotar('posicion', { lat: pos.lat, lng: pos.lng, precision: pos.precision }).catch(() => {});
+  await enviarPendientes();
 }
 
 async function fichar(tipo) {
   const t = turnoActual();
   if (!t || ocupado) return;
   if (!posFresca()) { mensaje = ['mal', 'Todavía no tenemos tu ubicación. Esperá unos segundos con el GPS encendido.']; return pintar(); }
+  const dentro = Reglas.dentroParaFichar(distanciaA(t), pos.precision, t.puesto.radio, yo.cfg);
+  if (!dentro && tipo !== 'salida' && !enLinea) { mensaje = ['mal', `Estás a ${metros(distanciaA(t))} del puesto. Acercate a menos de ${t.puesto.radio} m para fichar.`]; return pintar(); }
   if (tipo === 'salida' && !confirm('¿Fichar la salida y terminar el turno?')) return;
-  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
-  ocupado = true; pintar();
+  ocupado = true; mensaje = null; pintar();
   try {
-    await api('/api/agente/fichar', 'POST', { asignacion_id: t.asignacion_id, fecha: t.fecha, tipo, ...pos });
-    mensaje = ['ok', { entrada: 'Entrada registrada.', confirmacion: 'Presencia confirmada.', salida: 'Salida registrada. ¡Buen descanso!' }[tipo]];
-  } catch (e) { mensaje = ['mal', e.message]; }
+    const datos = { asignacion_id: t.asignacion_id, fecha: t.fecha, tipo, lat: pos.lat, lng: pos.lng, precision: pos.precision };
+    if (tipo === 'entrada') { const c = controlDe(t); datos.control = { datos: !!c.datos, bateria: !!c.bateria, nivel: bateria ? Math.round(bateria.level * 100) : null, avisos: avisosEstado === 'activo' }; }
+    const cual = { entrada: 'Entrada registrada', confirmacion: 'Presencia confirmada', salida: 'Salida registrada' }[tipo];
+    const r = await anotarYEnviar('fichaje', datos);
+    mensaje = !r ? ['alerta', `${cual} a las ${hora(ahora())}. Quedó guardada en el celular y se envía sola cuando haya señal.`]
+      : r.ok ? ['ok', `${cual}.${tipo === 'salida' ? ' ¡Buen descanso!' : ''}`] : ['mal', r.error];
+  } catch (e) { mensaje = ['mal', e.sinRed ? 'No hay conexión y este navegador no permite guardar el registro. Probá de nuevo con señal.' : e.message]; }
   ocupado = false;
-  await cargar();
+  pintar();
+  pantallaEncendida();
+}
+
+// ---------- checklist antes de empezar ----------
+const controlDe = (t) => { const c = leerLS('transito-control'); return c?.clave === claveDe(t) ? c : { clave: claveDe(t) }; };
+function responderControl(t, campo, valor) {
+  localStorage.setItem('transito-control', JSON.stringify({ ...controlDe(t), [campo]: valor }));
+  pintar();
+}
+navigator.getBattery?.().then((b) => { bateria = b; b.addEventListener('levelchange', () => { if (yo) pintar(); }); }).catch(() => {});
+
+function checklist(t) {
+  const c = controlDe(t), nivel = bateria ? Math.round(bateria.level * 100) : null;
+  const fila = (estado, titulo, detalle, control) => `<li class="${estado}"><div><b>${titulo}</b><small>${detalle}</small></div>${control}</li>`;
+  const siNo = (campo) => `<span class="sino"><button data-c="${campo}" data-v="1" class="${c[campo] === true ? 'activo' : ''}">Sí</button><button data-c="${campo}" data-v="0" class="${c[campo] === false ? 'activo no' : ''}">No</button></span>`;
+  const est = (v) => (v === true ? 'si' : v === false ? 'no' : '');
+  const html = `<div class="control"><b>Antes de empezar</b><ul>
+    ${fila(posFresca() ? 'si' : '', 'Ubicación encendida', posFresca() ? 'Funcionando' : 'Buscando la señal de GPS…', '')}
+    ${fila(est(c.datos), '¿Tenés datos móviles?', enLinea ? 'En este momento hay conexión' : 'En este momento no hay conexión', siNo('datos'))}
+    ${fila(est(c.bateria), '¿Te alcanza la batería para el turno?', nivel == null ? 'Fijate arriba, en la pantalla del celular' : `Tenés ${nivel}%${nivel < 40 && !bateria.charging ? '. Conviene cargarlo antes' : ''}`, siNo('bateria'))}
+    ${avisosEstado === 'nodisp' || avisosEstado == null ? '' : fila(avisosEstado === 'activo' ? 'si' : '', 'Avisos del celular', avisosEstado === 'activo' ? 'Activados' : 'Sin activar: no te va a sonar con la pantalla bloqueada', avisosEstado === 'inactivo' ? '<button data-avisos>Activar</button>' : '')}
+  </ul>
+  ${c.datos === false ? '<p class="aviso info">Podés trabajar igual: fichá y confirmá como siempre, con la ubicación encendida. Queda guardado en el celular y se envía cuando te conectes a un WiFi o tengas señal.</p>' : ''}
+  ${c.bateria === false ? '<p class="aviso alerta">Bajá el brillo de la pantalla y avisale a tu supervisor. Queda anotado que empezaste con poca batería.</p>' : ''}</div>`;
+  return { html, listo: !!posFresca() && c.datos != null && c.bateria != null };
 }
 
 // ---------- pantalla ----------
+function pintarConexion() {
+  const caja = $('#conexion'), n = pendientes.filter((x) => x.tipo !== 'posicion').length;
+  caja.hidden = enLinea && !n;
+  caja.textContent = enLinea ? `Enviando ${n} registro(s)…`
+    : n ? `Sin conexión. ${n === 1 ? 'Hay 1 registro guardado' : `Hay ${n} registros guardados`} en el celular: se ${n === 1 ? 'envía solo' : 'envían solos'} cuando vuelva la señal.`
+    : 'Sin conexión. Podés seguir usando la app: lo que hagas queda guardado y se envía después.';
+}
+
 function pintar() {
+  if (!yo) return;
+  recalcular();
+  pintarConexion();
   const gps = $('#gps');
   if (errorGps) {
     gps.className = 'aviso mal pasos'; gps.hidden = false;
-    gps.innerHTML = ayudaGps() + '<button id="b-gps">Reintentar</button>';
-    $('#b-gps').onclick = () => { errorGps = null; pos = null; pintar(); iniciarGps(); };
-  }
-  else if (!pos) { gps.className = 'aviso info'; gps.textContent = 'Buscando tu ubicación…'; gps.hidden = false; }
-  else gps.hidden = true;
+    if (poner(gps, ayudaGps() + '<button id="b-gps">Reintentar</button>')) $('#b-gps').onclick = () => { errorGps = null; pos = null; pintar(); iniciarGps(); };
+  } else if (!pos) { gps.className = 'aviso info'; poner(gps, 'Buscando tu ubicación…'); gps.hidden = false; } else gps.hidden = true;
 
-  const t = turnoActual();
-  const caja = $('#turno');
+  const t = turnoActual(), caja = $('#turno');
+  $('.agente').classList.toggle('en-turno', !!t && EN_CURSO.includes(t.estado)); // durante el turno, lo primero es el turno
+  relojHasta = null;
   if (!t) {
     const hechos = turnos.filter((x) => x.estado === 'finalizado').length;
-    caja.innerHTML = `<div class="tarjeta"><h2>Sin turnos pendientes</h2><p class="gris">${hechos ? 'Ya completaste tu turno de hoy.' : 'No tenés puestos asignados para hoy.'}</p></div>`;
-    pintarMapa(null);
+    poner(caja, `<div class="tarjeta"><h2>Sin turnos pendientes</h2><p class="gris">${hechos ? 'Ya completaste tu turno de hoy.' : crudos.length || ultimosProximos || enLinea ? 'No tenés puestos asignados para hoy.' : 'Conectate una vez a internet para ver tus turnos.'}</p>${mensaje ? `<div class="aviso ${mensaje[0]}">${esc(mensaje[1])}</div>` : ''}</div>`);
+    pintarUbicacion(null);
   } else {
-    const dist = pos ? distanciaM(pos.lat, pos.lng, t.puesto.lat, t.puesto.lng) : null;
-    const dentro = dist != null && dist <= t.puesto.radio + Math.min(pos.precision || 0, yo.cfg.margenGps);
-    const n = ahora();
-    let aviso = '', boton = '', extra = '';
-    relojHasta = null;
+    const l = lecturaDe(t), curso = EN_CURSO.includes(t.estado);
+    const afuera = curso && l !== 'dentro' ? t.alejado || alejado : null;
+    let aviso = '', boton = '', extra = '', listo = true;
 
-    if (t.estado === 'programado') {
+    if (afuera) {
+      relojHasta = afuera.limite;
+      aviso = ahora() < afuera.limite
+        ? `<div class="cuenta afuera"><span>Te alejaste de tu puesto</span><b id="reloj">--:--</b><small>Volvé antes de las ${hora(afuera.limite)} o se da por terminado tu turno.</small></div>`
+        : '<div class="aviso mal">Se cumplió el plazo para volver a tu puesto. Tu turno se va a dar por terminado.</div>';
+    }
+    if (t.estado === 'cerrado_auto') {
+      aviso = `<div class="aviso mal">Tu turno se dio por terminado a las ${hora(t.cierre)} porque estuviste más de ${yo.cfg.margenAlejado} minutos lejos del puesto. Si fue un error, hablá con tu supervisor: lo puede volver a abrir.</div>`;
+    } else if (t.estado === 'programado') {
       aviso = `<div class="aviso info">Tu turno empieza a las ${hora(t.inicio)}. Vas a poder fichar ${yo.cfg.anticipo} minutos antes.</div>`;
     } else if (t.estado === 'por_iniciar' || t.estado === 'ausente') {
       if (t.estado === 'ausente') aviso = `<div class="aviso mal">Tu turno empezó a las ${hora(t.inicio)} y todavía no fichaste.</div>`;
-      boton = `<button class="pri grande" data-f="entrada">Fichar entrada</button>`;
+      const c = checklist(t); listo = c.listo;
+      boton = `${c.html}<button class="pri grande" data-f="entrada">Fichar entrada</button>${listo ? '' : '<p class="ayuda" style="text-align:center">Completá la lista para poder fichar.</p>'}`;
     } else if (t.estado === 'sin_salida') {
       aviso = `<div class="aviso alerta">El turno terminó a las ${hora(t.fin)}. Fichá la salida.</div>`;
-      boton = `<button class="pri grande" data-f="salida">Fichar salida</button>`;
+      boton = '<button class="pri grande" data-f="salida">Fichar salida</button>';
     } else {
       if (t.puedeConfirmar) {
-        const vencida = t.estado === 'confirmacion_vencida';
-        const limite = t.proxima + yo.cfg.gracia * 60000;
-        if (!vencida) relojHasta = limite;
-        aviso = vencida
-          ? '<div class="aviso mal">Se venció la confirmación de presencia. Confirmá ahora desde el puesto.</div>'
-          : `<div class="cuenta urgente"><span>Confirmá tu presencia antes de las ${hora(limite)}</span><b id="reloj">--:--</b><small>Hacelo desde el puesto</small></div>`;
-        boton = `<button class="pri grande" data-f="confirmacion">Confirmar presencia</button>`;
-      } else if (t.proxima) {
+        const vencida = t.estado === 'confirmacion_vencida', limite = t.proxima + yo.cfg.gracia * 60000;
+        if (!afuera) {
+          if (!vencida) relojHasta = limite;
+          aviso = vencida
+            ? '<div class="aviso mal">Se venció la confirmación de presencia. Confirmá ahora desde el puesto.</div>'
+            : `<div class="cuenta urgente"><span>Confirmá tu presencia antes de las ${hora(limite)}</span><b id="reloj">--:--</b><small>Hacelo desde el puesto</small></div>`;
+        }
+        boton = '<button class="pri grande" data-f="confirmacion">Confirmar presencia</button>';
+      } else if (afuera) { /* lo importante es que vuelva */ } else if (t.proxima) {
         relojHasta = t.proxima;
         aviso = `<div class="cuenta"><span>Próxima confirmación en</span><b id="reloj">--:--</b><small>A las ${hora(t.proxima)}. Te avisamos ${yo.cfg.ventanaConfirmar} minutos antes.</small></div>`;
-      } else {
-        aviso = `<div class="aviso ok">Última hora del turno. Al terminar, fichá la salida.</div>`;
-      }
-      extra = `<button class="grande peligro" data-f="salida" style="font-size:15px;padding:11px">Fichar salida</button>`;
+      } else aviso = '<div class="aviso ok">Última hora del turno. Al terminar, fichá la salida.</div>';
+      extra = '<button class="grande peligro" data-f="salida" style="font-size:15px;padding:11px">Fichar salida</button>';
     }
 
-    let lugar = '';
-    if (dist != null && t.estado !== 'programado') {
-      lugar = dentro
-        ? `<div class="aviso ok">Estás en el puesto (a ${metros(dist)}).</div>`
-        : `<div class="aviso alerta">Estás a ${metros(dist)} del puesto. Acercate a menos de ${t.puesto.radio} m para fichar.</div>`;
-    }
-
-    caja.innerHTML = `<div class="tarjeta">
-      <div class="fila"><span class="gris">${t.fijo ? 'Puesto fijo' : 'Puesto del día'}</span>${chip(t.estado)}</div>
+    const cambio = poner(caja, `<div class="tarjeta">
+      <div class="fila"><span class="gris">${t.fijo ? 'Puesto fijo' : 'Puesto del día'}</span>${chip(afuera ? 'fuera' : t.estado)}</div>
       <h2>${esc(t.puesto.nombre)}</h2>
       <div class="gris">${esc(t.puesto.direccion || '')}</div>
       ${t.notas ? `<p style="margin:8px 0 0">${esc(t.notas)}</p>` : ''}
@@ -138,30 +285,67 @@ function pintar() {
         <div><b>${t.entrada ? hora(t.entrada) : '—'}</b><span>Entrada</span></div>
       </div>
       ${mensaje ? `<div class="aviso ${mensaje[0]}">${esc(mensaje[1])}</div>` : ''}
-      ${aviso}${lugar}${boton}${extra}
+      ${aviso}<div id="lugar"></div>${boton}${extra}
       <p class="ayuda">${t.confirmaciones.length ? 'Confirmaciones: ' + t.confirmaciones.map(hora).join(' · ') : ''}</p>
-      ${ACTIVOS.includes(t.estado) && 'wakeLock' in navigator ? '<p class="ayuda">Durante el turno la pantalla queda encendida para que te llegue el aviso. Dejá esta página abierta.</p>' : ''}
-    </div>`;
-    caja.querySelectorAll('[data-f]').forEach((b) => { b.disabled = ocupado; b.onclick = () => fichar(b.dataset.f); });
-    pintarMapa(t);
+      ${ACTIVOS.includes(t.estado) && 'wakeLock' in navigator ? '<p class="ayuda">Dejá esta página abierta durante el turno: la pantalla queda encendida para controlar que estés en tu puesto y avisarte.</p>' : ''}
+    </div>`);
+    if (cambio) {
+      caja.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => fichar(b.dataset.f); });
+      caja.querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => responderControl(turnoActual(), b.dataset.c, b.dataset.v === '1'); });
+      const ba = $('[data-avisos]', caja);
+      if (ba) ba.onclick = async () => { ba.disabled = true; await pushActivar(yo.push).catch((x) => { mensaje = ['mal', x.message]; }); pintarAvisos(); };
+    }
+    caja.querySelectorAll('[data-f]').forEach((b) => { b.disabled = ocupado || (b.dataset.f === 'entrada' && !listo); });
 
-    // Aviso (vibración + notificación) cuando toca confirmar.
-    const clave = t.puedeConfirmar ? `${t.asignacion_id}-${t.proxima}` : null;
-    if (clave && clave !== avisado) avisar(t);
+    const dist = distanciaA(t);
+    if ($('#lugar')) poner($('#lugar'), dist == null || ['programado', 'cerrado_auto'].includes(t.estado) ? ''
+      : Reglas.dentroParaFichar(dist, pos.precision, t.puesto.radio, yo.cfg) ? `<div class="aviso ok">Estás en el puesto (a ${metros(dist)}).</div>`
+      : `<div class="aviso alerta">Estás a ${metros(dist)} del puesto. Acercate a menos de ${t.puesto.radio} m para fichar.</div>`);
+    pintarUbicacion(t);
+
+    // Aviso (vibración + sonido) cuando toca confirmar.
+    const clave = t.puedeConfirmar && !afuera ? `${t.asignacion_id}-${t.proxima}` : null;
+    if (clave && clave !== avisado) avisar(`Confirmá que estás en ${t.puesto.nombre}`, `Tenés hasta las ${hora(t.proxima + yo.cfg.gracia * 60000)}.`);
     avisado = clave;
-    tic();
+    pintarReloj();
   }
 
   const resto = turnos.filter((x) => x !== t);
-  $('#otros').innerHTML = resto.length ? `<div class="tarjeta"><b>Otros turnos de hoy</b><ul class="otros">${resto.map((x) =>
-    `<li><span>${hora(x.inicio)}–${hora(x.fin)} · ${esc(x.puesto.nombre)}</span>${chip(x.estado)}</li>`).join('')}</ul></div>` : '';
+  poner($('#otros'), resto.length ? `<div class="tarjeta"><b>Otros turnos de hoy</b><ul class="otros">${resto.map((x) =>
+    `<li><span>${hora(x.inicio)}–${hora(x.fin)} · ${esc(x.puesto.nombre)}</span>${chip(x.estado)}</li>`).join('')}</ul></div>` : '');
+  if ($('#dlg-incidente').open) pintarUbicIncidente();
+}
+
+// ---------- dónde estoy: dibujo sin gastar datos, o mapa si lo pide ----------
+const RUMBOS = ['norte', 'noreste', 'este', 'sureste', 'sur', 'suroeste', 'oeste', 'noroeste'];
+function radar(t) {
+  const dist = distanciaA(t), radio = t.puesto.radio, perimetro = radio + yo.cfg.margenFuera;
+  const este = (pos.lng - t.puesto.lng) * 111320 * Math.cos(t.puesto.lat * Math.PI / 180), norte = (pos.lat - t.puesto.lat) * 111320;
+  const k = 88 / (Math.max(dist, perimetro) * 1.08), x = 120 + este * k, y = 100 - norte * k;
+  const rumbo = RUMBOS[Math.round(((Math.atan2(-este, -norte) * 180 / Math.PI + 360) % 360) / 45) % 8];
+  const adentro = dist <= radio;
+  return `<svg viewBox="0 0 240 200" role="img" aria-label="Tu posición respecto del puesto">
+      <circle cx="120" cy="100" r="${(perimetro * k).toFixed(1)}" fill="none" stroke="#94a3b8" stroke-dasharray="4 4"/>
+      <circle cx="120" cy="100" r="${(radio * k).toFixed(1)}" fill="#0066ff22" stroke="#0066ff" stroke-width="2"/>
+      ${adentro ? '' : `<path d="M${x.toFixed(1)} ${y.toFixed(1)}L120 100" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 5"/>`}
+      <path d="M120 93v14M113 100h14" stroke="#0066ff" stroke-width="2"/>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8" fill="${adentro ? '#15803d' : '#dc2626'}" stroke="#fff" stroke-width="3"/>
+      <text x="120" y="10" text-anchor="middle" font-size="11" fill="#5b6678">N</text></svg>
+    <p><b>${adentro ? 'Estás en tu puesto' : `Caminá ${metros(dist)} hacia el ${rumbo}`}</b><br><span class="gris">El punto sos vos y el círculo azul es tu puesto.${pos.precision > 50 ? ` El GPS está poco preciso (${pos.precision} m).` : ''}</span></p>`;
 }
 
 let encuadre = null;
-function pintarMapa(t) {
-  const caja = $('#caja-mapa');
-  caja.hidden = !t || !window.L;
+async function pintarUbicacion(t) {
+  const caja = $('#caja-ubicacion');
+  caja.hidden = !t || t.estado === 'cerrado_auto';
   if (caja.hidden) return;
+  poner($('#radar'), pos && distanciaA(t) < 20000 ? radar(t) : `<p class="gris">${pos ? `Estás a ${metros(distanciaA(t))} del puesto.` : 'Cuando haya señal de GPS vas a ver acá dónde estás respecto de tu puesto.'}</p>`);
+  const b = $('#b-mapa');
+  b.textContent = verMapa ? 'Ocultar el mapa' : 'Ver el mapa (usa datos)';
+  b.onclick = () => { verMapa = !verMapa; localStorage.setItem('transito-ver-mapa', verMapa ? 'si' : 'no'); encuadre = null; pintar(); };
+  $('#mapa-agente').hidden = !verMapa;
+  if (!verMapa) return;
+  if (!window.L) { try { await cargarLeaflet(); } catch { $('#mapa-agente').hidden = true; return; } }
   if (!mapa) {
     mapa = L.map('mapa-agente', { zoomControl: false }).setView([t.puesto.lat, t.puesto.lng], 16);
     L.tileLayer(...CAPA_MAPA).addTo(mapa);
@@ -175,14 +359,14 @@ function pintarMapa(t) {
   if (clave !== encuadre) {
     encuadre = clave;
     mapa.invalidateSize();
-    const b = L.latLng(t.puesto.lat, t.puesto.lng).toBounds(t.puesto.radio * 2.4);
-    if (pos) b.extend([pos.lat, pos.lng]);
-    mapa.fitBounds(b, { padding: [20, 20], maxZoom: 17 });
+    const lim = L.latLng(t.puesto.lat, t.puesto.lng).toBounds(t.puesto.radio * 2.4);
+    if (pos) lim.extend([pos.lat, pos.lng]);
+    mapa.fitBounds(lim, { padding: [20, 20], maxZoom: 17 });
   }
 }
 
 // ---------- avisos y reloj ----------
-function avisar(t) {
+function avisar(titulo, cuerpo) {
   ultimoAviso = Date.now();
   navigator.vibrate?.([300, 150, 300, 150, 300]);
   try {
@@ -194,34 +378,62 @@ function avisar(t) {
       o.start(t0); o.stop(t0 + 0.3);
     }
   } catch {}
-  if ('Notification' in window && Notification.permission === 'granted') {
-    try { new Notification('Confirmá tu presencia', { body: t.puesto.nombre, tag: 'confirmar' }); } catch {}
+  // Sin conexión no llega el aviso del servidor: se muestra uno desde acá.
+  if (!enLinea && 'Notification' in window && Notification.permission === 'granted') {
+    swListo.then((reg) => reg?.showNotification(titulo, { body: cuerpo, tag: 'turno', icon: '/marca/icono-512.png', data: { url: '/agente.html' } })).catch(() => {});
   }
 }
 
-// Corre cada segundo: actualiza el reloj sin redibujar la pantalla.
-function tic() {
+function pintarReloj() {
   const reloj = $('#reloj');
-  if (reloj && relojHasta) {
-    const s = Math.max(0, Math.round((relojHasta - ahora()) / 1000));
-    reloj.textContent = s >= 3600 ? `${Math.floor(s / 3600)}:${p2(Math.floor((s % 3600) / 60))}:${p2(s % 60)}` : `${p2(Math.floor(s / 60))}:${p2(s % 60)}`;
+  if (!reloj || !relojHasta) return;
+  const s = Math.max(0, Math.round((relojHasta - ahora()) / 1000));
+  reloj.textContent = s >= 3600 ? `${Math.floor(s / 3600)}:${p2(Math.floor((s % 3600) / 60))}:${p2(s % 60)}` : `${p2(Math.floor(s / 60))}:${p2(s % 60)}`;
+}
+
+// Controla que siga dentro del perímetro. Si se aleja le avisa enseguida, también sin conexión.
+function vigilarPerimetro(t) {
+  if (!t || !EN_CURSO.includes(t.estado) || ahora() > t.fin) { fueraDesde = alejado = null; return; }
+  const l = lecturaDe(t);
+  if (l === 'dentro') {
+    if (alejado) { alejado = null; mensaje = ['ok', 'Volviste a tu puesto. El turno sigue normalmente.']; pintar(); }
+    fueraDesde = null;
+  } else if (l === 'fuera') {
+    fueraDesde ??= ahora();
+    if (!alejado && (t.alejado || ahora() - fueraDesde >= (yo.cfg.confirmarAlejado + 2) * 1000)) {
+      alejado = { limite: t.alejado?.limite ?? ahora() + yo.cfg.margenAlejado * 60000 };
+      mensaje = null; ultimaPos = null; // se manda la posición ya mismo, para que el supervisor también lo vea
+      avisar('Te alejaste de tu puesto', `Volvé a ${t.puesto.nombre} antes de las ${hora(alejado.limite)} o se da por terminado tu turno.`);
+      pintar(); scrollTo({ top: 0 });
+    } else if (alejado && t.alejado) alejado.limite = t.alejado.limite;
   }
+}
+
+// Corre cada segundo: actualiza el reloj y decide qué hay que hacer.
+function tic() {
+  recalcular();
   const t = turnoActual();
-  if (!t || !yo) return;
-  const hace5s = Date.now() - ultimaCarga > 5000;
-  // Al llegar el momento de confirmar (o al vencer el plazo) se consulta de nuevo al servidor.
-  if (hace5s && t.proxima && ACTIVOS.includes(t.estado)) {
-    const umbral = t.puedeConfirmar ? t.proxima + yo.cfg.gracia * 60000 : t.proxima - yo.cfg.ventanaConfirmar * 60000;
-    if (ahora() >= umbral && (!t.puedeConfirmar || t.estado === 'en_puesto')) cargar();
+  const f = turnos.map((x) => claveDe(x) + x.estado + x.puedeConfirmar).join();
+  if (f !== firma) { firma = f; pintar(); pantallaEncendida(); }
+  vigilarPerimetro(t);
+  pintarReloj();
+  if (tocaPosicion(t)) { if (!enviando) mandarPosicion(t); }
+  else if (!enviando && Date.now() - ultimoContacto > (enLinea ? 180000 : 30000)) { if (pendientes.length) enviarPendientes(); else cargar(); }
+  // Algunos teléfonos dejan de informar la posición si uno se queda quieto: se la pide de nuevo.
+  if (t && t.estado !== 'programado' && (!pos || Date.now() - pos.ts > 60000) && Date.now() - ultimoIntentoGps > 45000 && errorGps !== 'permiso') {
+    ultimoIntentoGps = Date.now();
+    navigator.geolocation?.getCurrentPosition(llegoPos, falloGps, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
   }
   // Mientras siga pendiente, se repite el aviso una vez por minuto.
-  if (t.puedeConfirmar && Date.now() - ultimoAviso > 60000) avisar(t);
+  if (t && Date.now() - ultimoAviso > 60000) {
+    if (alejado && ahora() < alejado.limite) avisar('Seguís lejos de tu puesto', `Volvé antes de las ${hora(alejado.limite)}.`);
+    else if (!alejado && t.puedeConfirmar) avisar(`Confirmá que estás en ${t.puesto.nombre}`, '');
+  }
 }
 
 // Mantiene la pantalla encendida mientras hay un turno en curso (si el teléfono lo permite).
 async function pantallaEncendida() {
-  const t = turnoActual();
-  const enCurso = !!t && (t.estado === 'en_puesto' || t.estado === 'confirmacion_vencida');
+  const t = turnoActual(), enCurso = !!t && EN_CURSO.includes(t.estado);
   if (enCurso && !candado && 'wakeLock' in navigator && !document.hidden) {
     try { candado = await navigator.wakeLock.request('screen'); candado.addEventListener('release', () => { candado = null; }); } catch {}
   } else if (!enCurso && candado) candado.release().catch(() => {});
@@ -235,11 +447,23 @@ const diaLargo = (fecha, hoy) => {
 };
 const porDia = (lista) => { const m = new Map(); for (const t of lista) m.set(t.fecha, [...(m.get(t.fecha) || []), t]); return [...m]; };
 
+// Deja la agenda guardada en el celular, para poder verla sin señal.
+async function guardarAgenda() {
+  if (Date.now() - (leerLS('transito-agenda')?.ts || 0) < 6 * 3600000) return;
+  const ag = await api('/api/agente/agenda', 'GET', null, 30).catch(() => null);
+  if (ag) localStorage.setItem('transito-agenda', JSON.stringify({ usuario: yo.id, ag, ts: Date.now() }));
+}
+
 async function verAgenda() {
   const caja = $('#v-agenda');
   if (!caja.innerHTML) caja.innerHTML = '<div class="tarjeta gris">Cargando tu agenda…</div>';
   let ag;
-  try { ag = await api('/api/agente/agenda'); } catch (e) { caja.innerHTML = `<div class="aviso mal">${esc(e.message)}</div>`; return; }
+  let vieja = false;
+  try { ag = await api('/api/agente/agenda', 'GET', null, 20); localStorage.setItem('transito-agenda', JSON.stringify({ usuario: yo.id, ag, ts: Date.now() })); } catch (e) {
+    const g = leerLS('transito-agenda');
+    if (!e.sinRed || g?.usuario !== yo.id) { caja.innerHTML = `<div class="aviso mal">${esc(e.sinRed ? 'Sin conexión: todavía no hay una agenda guardada en este celular.' : e.message)}</div>`; return; }
+    ag = g.ag; vieja = true;
+  }
 
   const proximos = porDia(ag.proximos).map(([fecha, ts]) => `<h3 class="dia">${diaLargo(fecha, ag.hoy)}</h3>` + ts.map((t) => `<div class="tarjeta item">
       <div class="fila"><b class="horas">${t.hora_inicio} – ${t.hora_fin}</b>${fecha === ag.hoy ? chip(t.estado) : `<span class="gris">${t.fijo ? 'Fijo ↻' : 'Solo este día'}</span>`}</div>
@@ -256,7 +480,7 @@ async function verAgenda() {
       <small class="gris">${t.entrada ? `Entrada ${hora(t.entrada)}${t.salida ? ` · Salida ${hora(t.salida)}` : ' · sin fichar salida'}${t.confirmaciones ? ` · ${t.confirmaciones} confirmación(es)` : ''}` : 'Sin fichajes'}</small>
     </li>`).join('');
 
-  caja.innerHTML = `<h2 class="seccion">Próximos ${ag.diasAgenda} días</h2>
+  caja.innerHTML = `${vieja ? '<div class="aviso info">Sin conexión: esta es la última agenda guardada.</div>' : ''}<h2 class="seccion">Próximos ${ag.diasAgenda} días</h2>
     ${proximos || '<div class="tarjeta gris">No tenés turnos asignados en los próximos días.</div>'}
     <h2 class="seccion">Turnos anteriores</h2>
     ${ag.anteriores.length ? `<div class="tarjeta"><p class="gris" style="margin:0 0 6px">Últimos ${ag.diasHistorial} días: <b>${hechos}</b> turno(s) trabajado(s)${faltas ? ` · <b>${faltas}</b> sin presentarse` : ''}.</p><ul class="otros anteriores">${anteriores}</ul></div>`
@@ -276,7 +500,8 @@ function elegirVista(v) {
 // ---------- avisos en el celular (push) ----------
 async function pintarAvisos(error) {
   const caja = $('#avisos');
-  const e = await pushEstado(yo.push).catch(() => 'nodisp');
+  const e = avisosEstado = await pushEstado(yo.push).catch(() => 'nodisp');
+  pintar();
   caja.hidden = e === 'nodisp';
   caja.className = 'tarjeta instalar' + (e === 'activo' ? ' discreta' : '');
   const err = error ? `<p class="err">${esc(error)}</p>` : '';
@@ -288,7 +513,7 @@ async function pintarAvisos(error) {
     };
   } else if (e === 'inactivo') {
     caja.innerHTML = `<b>Activá los avisos en tu celular</b>
-      <p>Te avisamos cuando empieza el turno y cada vez que toca confirmar presencia, aunque tengas la pantalla bloqueada o la app cerrada.</p>
+      <p>Te avisamos cuando empieza el turno y cada vez que toca confirmar presencia y si te alejás de tu puesto, aunque tengas la pantalla bloqueada o la app cerrada.</p>
       ${err}<div class="acciones"><button class="pri" id="b-avisos">Activar avisos</button></div>`;
     $('#b-avisos').onclick = async (ev) => {
       ev.target.disabled = true;
@@ -324,12 +549,12 @@ function reducirFoto(archivo) {
   return new Promise((ok) => {
     const img = new Image();
     img.onload = () => {
-      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const k = Math.min(1, 1100 / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(img.src);
-      ok(c.toDataURL('image/jpeg', 0.7));
+      ok(c.toDataURL('image/jpeg', 0.62));
     };
     img.onerror = () => ok(null);
     img.src = URL.createObjectURL(archivo);
@@ -337,7 +562,8 @@ function reducirFoto(archivo) {
 }
 
 async function cargarIncidentes() {
-  const lista = await api('/api/incidentes').catch(() => []);
+  const lista = await api('/api/incidentes', 'GET', null, 20).catch(() => null);
+  if (!lista) return;
   const nombres = { abierto: ['Abierto', '#dc2626'], en_curso: ['En curso', '#d97706'], resuelto: ['Resuelto', '#15803d'] };
   $('#mis-incidentes').innerHTML = lista.length ? `<div class="tarjeta"><b>Mis reportes</b><ul class="otros">${lista.slice(0, 5).map((i) => {
     const [txt, c] = nombres[i.estado];
@@ -345,12 +571,20 @@ async function cargarIncidentes() {
   }).join('')}</ul></div>` : '';
 }
 
+// Qué ubicación va a llevar el reporte: se actualiza mientras el formulario está abierto.
+function pintarUbicIncidente() {
+  const caja = $('#i-ubic'), t = turnoActual();
+  caja.className = 'aviso ' + (posFresca() ? 'ok' : 'alerta');
+  caja.textContent = !posFresca() ? 'Todavía no hay señal de GPS. Esperá unos segundos: si lo enviás ahora, va sin el punto en el mapa.'
+    : `La central lo va a recibir con el punto en el mapa${t ? `, a ${metros(distanciaA(t))} de ${t.puesto.nombre}` : ''}.${enLinea ? '' : ' Sin conexión: se envía cuando vuelva la señal.'}`;
+}
+
 function prepararIncidentes() {
   const dlg = $('#dlg-incidente');
   $('#i-tipo').innerHTML = '<option value="">Elegir…</option>' + yo.tiposIncidente.map((t) => `<option>${esc(t)}</option>`).join('');
   $('#btn-incidente').onclick = () => {
     $('#f-incidente').reset(); $('#i-err').textContent = '';
-    $('#i-ubic').textContent = posFresca() ? 'Se va a adjuntar tu ubicación actual.' : 'Sin ubicación: el reporte se enviará sin punto en el mapa.';
+    pintarUbicIncidente();
     dlg.showModal();
   };
   $('#i-cancelar').onclick = () => dlg.close();
@@ -361,13 +595,14 @@ function prepararIncidentes() {
     try {
       const archivo = $('#i-foto').files[0];
       const foto = archivo ? await reducirFoto(archivo) : null;
-      await api('/api/incidentes', 'POST', {
+      const r = await anotarYEnviar('incidente', {
         tipo: $('#i-tipo').value, descripcion: $('#i-desc').value, foto,
-        ...(posFresca() ? { lat: pos.lat, lng: pos.lng } : {}),
+        ...(posFresca() ? { lat: pos.lat, lng: pos.lng, precision: pos.precision } : {}),
       });
+      if (r && !r.ok) throw new Error(r.error);
       dlg.close();
-      mensaje = ['ok', 'Incidente reportado. La central ya lo ve.'];
-      pintar(); cargarIncidentes();
+      mensaje = r ? ['ok', 'Incidente reportado. La central ya lo ve.'] : ['alerta', 'Incidente guardado en el celular. Se envía solo cuando haya señal.'];
+      pintar(); if (r) cargarIncidentes();
     } catch (err) { $('#i-err').textContent = err.message; }
     btn.disabled = false;
   };
@@ -375,19 +610,36 @@ function prepararIncidentes() {
 
 // ---------- arranque ----------
 (async () => {
-  yo = await api('/api/yo');
-  if (yo.rol !== 'agente') { location.href = '/panel.html'; return; }
+  try {
+    yo = await api('/api/yo', 'GET', null, 12);
+    if (yo.rol !== 'agente') { location.href = '/panel.html'; return; }
+    localStorage.setItem('transito-yo', JSON.stringify(yo));
+  } catch (e) {
+    yo = e.sinRed ? leerLS('transito-yo') : null;
+    if (!yo) { $('#gps').className = 'aviso mal'; $('#gps').textContent = 'No hay conexión. La primera vez hace falta internet para ingresar.'; return; }
+    enLinea = false;
+  }
   $('#quien').textContent = `${yo.nombre} · Leg. ${yo.legajo}`;
+  const g = leerLS('transito-turnos');
+  if (g?.usuario === yo.id) ({ turnos: crudos, despues, desfase } = g);
+  pendientes = await colaLeer(yo.id).catch(() => []);
   prepararIncidentes();
+  document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => elegirVista(b.dataset.v); });
+  pintar();
   iniciarGps();
-  await cargar();
+  const actualizar = () => (pendientes.length ? enviarPendientes() : cargar());
+  await (enLinea ? cargar() : null);
+  if (pendientes.length) enviarPendientes();
   cargarIncidentes();
-  setInterval(cargar, 30000);
-  setInterval(enviarPosicion, 60000);
-  setTimeout(enviarPosicion, 8000);
+  if (enLinea) guardarAgenda();
   setInterval(tic, 1000);
   pintarInstalar();
   pintarAvisos();
-  document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => elegirVista(b.dataset.v); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { cargar(); enviarPosicion(); } });
+  addEventListener('online', actualizar);
+  addEventListener('offline', () => { enLinea = false; pintar(); });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return;
+    pendientes = await colaLeer(yo.id).catch(() => pendientes); // pudo enviarlos el service worker
+    actualizar();
+  });
 })();

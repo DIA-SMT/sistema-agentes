@@ -8,7 +8,6 @@
   <link rel="icon" href="/marca/icono-512.png">
   <link rel="apple-touch-icon" href="/marca/icono-512.png">
   <title>Mi turno · Tránsito SMT</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
@@ -24,6 +23,7 @@
   </header>
 
   <div class="agente">
+    <div id="conexion" class="conexion" role="status" hidden></div>
     <div id="gps" class="aviso info">Buscando tu ubicación…</div>
     <div id="instalar" class="tarjeta instalar" hidden></div>
     <div id="avisos" class="tarjeta instalar" hidden></div>
@@ -33,7 +33,11 @@
     </nav>
     <div id="v-hoy">
       <div id="turno"></div>
-      <div class="tarjeta" id="caja-mapa" hidden style="padding:6px"><div id="mapa-agente"></div></div>
+      <div class="tarjeta" id="caja-ubicacion" hidden>
+        <div id="radar"></div>
+        <div id="mapa-agente" hidden></div>
+        <button class="grande mapa-b" id="b-mapa"></button>
+      </div>
       <div id="otros"></div>
       <div id="mis-incidentes"></div>
     </div>
@@ -51,7 +55,7 @@
       <textarea id="i-desc" rows="3" maxlength="1000" placeholder="Qué pasa y dónde exactamente"></textarea>
       <label for="i-foto">Foto (opcional)</label>
       <input id="i-foto" type="file" accept="image/*" capture="environment">
-      <p class="ayuda" id="i-ubic"></p>
+      <div class="aviso info" id="i-ubic"></div>
       <p class="err" id="i-err"></p>
       <div class="acciones">
         <button type="button" id="i-cancelar">Cancelar</button>
@@ -60,8 +64,9 @@
     </form>
   </dialog>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/comun.js"></script>
+  <script src="/reglas.js"></script>
+  <script src="/cola.js"></script>
   <script src="/agente.js"></script>
 </body>
 </html>

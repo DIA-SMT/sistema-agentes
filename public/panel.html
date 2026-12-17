@@ -31,6 +31,7 @@
       <button data-t="vivo" class="activo" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/></svg><span>En vivo</span></button>
       <button data-t="incidentes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5M12 17.2v.1"/></svg><span>Incidentes</span><b class="cuenta" id="n-inc" hidden></b></button>
       <button data-t="asignaciones"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Asignaciones</span></button>
+      <button data-t="sugerencias"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21.5h4"/><path d="M12 2.5a6.5 6.5 0 0 0-4 11.6c.7.6 1 1.2 1 2v.4h6v-.4c0-.8.3-1.4 1-2a6.5 6.5 0 0 0-4-11.6z"/></svg><span>Sugerencias</span></button>
       <button data-t="puestos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.5s7-6.3 7-11.5a7 7 0 1 0-14 0c0 5.2 7 11.5 7 11.5z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Puestos</span></button>
       <button data-t="personal"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.7a3.5 3.5 0 0 1 0 6.6M18.2 14.5a6.5 6.5 0 0 1 3.3 5.5"/></svg><span>Personal</span></button>
       <button data-t="historial"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5.2l3.2 2"/></svg><span>Historial</span></button>
@@ -49,7 +50,16 @@
         </div>
         <div class="mapa-caja">
           <div id="mapa"></div>
-          <button class="flot" id="b-lista"></button>
+          <div class="barra-mapa">
+            <button class="flot" id="b-lista"></button>
+            <select class="flot" id="f-agente" aria-label="Ver un solo agente en el mapa"></select>
+            <details class="flot" id="capas"><summary>Mostrar</summary>
+              <label class="tilde"><input type="checkbox" data-capa="etiquetas"> Nombres y agentes de cada puesto</label>
+              <label class="tilde"><input type="checkbox" data-capa="vacios"> Puestos sin turno hoy</label>
+              <label class="tilde"><input type="checkbox" data-capa="incidentes"> Incidentes</label>
+            </details>
+            <div class="flot" id="ficha" hidden></div>
+          </div>
           <button class="flot" id="b-encuadrar" title="Encuadrar todos los puestos y agentes">⤢ Ver todo</button>
           <div class="flot" id="leyenda"></div>
         </div>
@@ -63,6 +73,13 @@
       <section id="s-asignaciones" hidden><div class="contenido">
         <div class="encabezado"><h2>Asignaciones de puestos</h2><button class="pri" id="b-asig">Nueva asignación</button></div>
         <div class="envoltura" id="l-asignaciones"></div>
+      </div></section>
+      <section id="s-sugerencias" hidden><div class="contenido">
+        <div class="encabezado"><h2>Sugerencias de turnos</h2><button class="pri" id="b-sugerir">Pedir sugerencias a la IA</button></div>
+        <div id="l-sugerencias"></div>
+        <div class="encabezado" style="margin-top:28px"><h2>Lugares y horarios a reforzar</h2><button id="b-refuerzo">Agregar un lugar</button></div>
+        <p class="gris" style="margin:-4px 0 12px">Cargá lo que ya saben que se complica: la salida de una escuela en época de clases, un evento, una obra. La IA lo usa para armar las sugerencias.</p>
+        <div class="envoltura" id="l-refuerzos"></div>
       </div></section>
       <section id="s-puestos" hidden><div class="contenido">
         <div class="encabezado"><h2>Puestos</h2><button class="pri" id="b-puesto">Nuevo puesto</button></div>

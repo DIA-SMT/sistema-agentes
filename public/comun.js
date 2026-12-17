@@ -1,10 +1,16 @@
 // Utilidades compartidas entre la app del agente y el panel.
-async function api(url, metodo = 'GET', cuerpo) {
-  const r = await fetch(url, {
-    method: metodo,
-    headers: { 'Content-Type': 'application/json' },
-    body: metodo === 'GET' ? undefined : JSON.stringify(cuerpo || {}),
-  });
+// Si no hay señal (o el servidor no responde) el error lleva sinRed = true.
+async function api(url, metodo = 'GET', cuerpo, espera = 100) {
+  let r;
+  try {
+    r = await fetch(url, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json' },
+      body: metodo === 'GET' ? undefined : JSON.stringify(cuerpo || {}),
+      signal: AbortSignal.timeout(espera * 1000),
+    });
+  } catch { throw Object.assign(new Error('No hay conexión con el servidor.'), { sinRed: true }); }
+  if ([502, 503, 504].includes(r.status) && !(r.headers.get('content-type') || '').includes('json')) throw Object.assign(new Error('El servidor no responde.'), { sinRed: true });
   if (r.status === 401) { location.href = '/'; throw new Error('Sesión vencida.'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(d.error || 'No se pudo completar la operación.'), d);
@@ -37,6 +43,7 @@ const ESTADOS = {
   sin_salida: ['Sin fichar salida', '#a16207'],
   finalizado: ['Finalizado', '#475569'],
   no_se_presento: ['No se presentó', '#991b1b'],
+  cerrado_auto: ['Cerrado por alejarse', '#be185d'],
 };
 const estadoDe = (t) => (t.fuera ? 'fuera' : t.estado);
 const chip = (clave) => { const [txt, color] = ESTADOS[clave] || [clave, '#64748b']; return `<span class="chip" style="--c:${color}">${txt}</span>`; };
@@ -112,9 +119,24 @@ function abrirMiCuenta() {
 }
 
 async function salir() {
+  try { await api('/api/yo'); } catch (e) { if (e.sinRed) { alert('Para salir hace falta conexión. Probá de nuevo cuando tengas señal.'); return; } }
+  const quedan = typeof colaLeer === 'function' ? (await colaLeer().catch(() => [])).filter((x) => x.tipo !== 'posicion').length : 0;
+  if (quedan && !confirm(`Hay ${quedan} registro(s) sin enviar. Se van a mandar cuando vuelvas a ingresar en este celular. ¿Salir igual?`)) return;
+  localStorage.removeItem('transito-yo'); localStorage.removeItem('transito-turnos'); localStorage.removeItem('transito-agenda');
   await pushDesactivar().catch(() => {}); // este dispositivo deja de recibir avisos de esta persona
   await api('/api/logout', 'POST').catch(() => {});
   location.href = '/';
+}
+
+// Leaflet se baja recién cuando hace falta mostrar un mapa (ahorra datos en el celular).
+let leafletListo = null;
+function cargarLeaflet() {
+  if (window.L) return Promise.resolve();
+  leafletListo ??= new Promise((ok, mal) => {
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css' }));
+    document.head.append(Object.assign(document.createElement('script'), { src: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', onload: ok, onerror: () => { leafletListo = null; mal(new Error('No se pudo cargar el mapa.')); } }));
+  });
+  return leafletListo;
 }
 
 const CAPA_MAPA = ['https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }];

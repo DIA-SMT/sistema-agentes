@@ -41,7 +41,8 @@ label { display: block; font-size: 13px; font-weight: 600; color: var(--gris); m
 .ingreso button { width: 100%; margin-top: 18px; padding: 12px; }
 
 /* ---- app del agente ---- */
-.agente { max-width: 520px; margin: 0 auto; padding: 14px 14px 90px; }
+.agente { max-width: 520px; margin: 0 auto; padding: 14px 14px 90px; display: flex; flex-direction: column; }
+.agente.en-turno #instalar, .agente.en-turno #avisos { order: 5; }
 .tarjeta { background: #fff; border: 1px solid var(--borde); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
 .tarjeta h2 { font-size: 20px; margin: 6px 0 2px; }
 .tarjeta .fila { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
@@ -74,7 +75,7 @@ nav.tabs svg { width: 22px; height: 22px; flex: none; fill: none; stroke: curren
 nav.tabs button:hover { background: var(--fondo); }
 nav.tabs button.activo { background: var(--smt-azul); color: #fff; font-weight: 600; box-shadow: 0 2px 6px rgba(0, 102, 255, .28); }
 nav.tabs button:focus-visible { outline: 3px solid var(--smt-celeste); outline-offset: 1px; }
-nav.tabs .cuenta { margin-left: auto; background: var(--rojo); color: #fff; border-radius: 99px; font-size: 12px; font-weight: 700; min-width: 22px; text-align: center; padding: 1px 6px; }
+nav.tabs .cuenta { margin: 0 0 0 auto; background: var(--rojo); color: #fff; border-radius: 99px; font-size: 12px; font-weight: 700; min-width: 22px; text-align: center; padding: 1px 6px; }
 nav.tabs button.activo .cuenta { background: #fff; color: var(--rojo); }
 @media (max-width: 1000px) {
   .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
@@ -110,7 +111,7 @@ section[hidden] { display: none !important; }
 .envoltura { overflow-x: auto; }
 .vacio { padding: 30px; text-align: center; color: var(--gris); }
 .incidente { background: #fff; border: 1px solid var(--borde); border-radius: 12px; padding: 14px; margin-bottom: 10px; display: flex; gap: 14px; }
-.incidente img { width: 110px; height: 110px; object-fit: cover; border-radius: 8px; }
+.incidente img.foto { width: 110px; height: 130px; object-fit: cover; border-radius: 8px; }
 .incidente .cuerpo { flex: 1; min-width: 0; }
 .incidente .acciones { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 
@@ -266,7 +267,9 @@ h3.dia { font-size: 13px; font-weight: 600; color: var(--gris); text-transform: 
 .vivo.sin-lista .lista { display: none; }
 .flot { position: absolute; z-index: 500; background: #fff; border: 1px solid var(--borde); border-radius: 10px; box-shadow: 0 2px 8px rgba(10, 30, 61, .18); }
 button.flot { padding: 7px 12px; font-weight: 600; font-size: 13px; }
-#b-lista { top: 10px; left: 10px; }
+.barra-mapa { position: absolute; z-index: 500; top: 10px; left: 10px; right: 120px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; pointer-events: none; }
+.barra-mapa > * { pointer-events: auto; }
+.barra-mapa .flot { position: relative; z-index: auto; }
 #b-encuadrar { top: 10px; right: 10px; }
 #leyenda { left: 10px; bottom: 10px; max-width: calc(100% - 70px); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; font-size: 13px; }
 #leyenda button { display: flex; align-items: center; gap: 6px; border: 1px solid transparent; background: none; border-radius: 99px; padding: 3px 9px; font-size: 13px; }
@@ -302,3 +305,59 @@ button.flot { padding: 7px 12px; font-weight: 600; font-size: 13px; }
   .panel.angosto nav.tabs .cuenta { position: absolute; top: 2px; right: 2px; margin: 0; font-size: 11px; min-width: 18px; padding: 0 5px; }
 }
 @media (max-width: 1000px) { #b-menu { display: none; } #leyenda span { display: none; } }
+
+/* ---- agente: sin conexión, checklist y posición ---- */
+.conexion { background: #334155; color: #fff; border-radius: 10px; padding: 9px 12px; margin-bottom: 12px; font-size: 14px; }
+.control { margin: 12px 0 0; padding: 12px 14px 4px; border: 1px solid var(--borde); border-radius: 12px; background: var(--fondo); }
+.control ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.control li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--borde); }
+.control li::before { content: ""; flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #94a3b8; background: #fff; text-align: center; font: 700 14px/20px system-ui, sans-serif; color: #fff; }
+.control li.si::before { content: "✓"; background: var(--verde); border-color: var(--verde); }
+.control li.no::before { content: "!"; background: var(--naranja); border-color: var(--naranja); }
+.control li div { flex: 1; min-width: 0; line-height: 1.3; }
+.control li small { display: block; color: var(--gris); }
+.sino { display: flex; gap: 4px; flex: none; }
+.sino button { min-width: 48px; min-height: 42px; padding: 6px 10px; font-weight: 600; }
+.sino button.activo { background: var(--verde); border-color: var(--verde); color: #fff; }
+.sino button.activo.no { background: var(--naranja); border-color: var(--naranja); }
+.cuenta.afuera { background: #fde8e8; color: #991b1b; }
+#radar { text-align: center; }
+#radar svg { width: 100%; max-width: 260px; display: block; margin: 0 auto; }
+#radar p { margin: 4px 0 0; }
+button.mapa-b { font-size: 14px; padding: 10px; font-weight: 600; color: var(--azul2); }
+#mapa-agente { margin-top: 12px; }
+
+/* ---- en vivo: un solo agente y qué mostrar ---- */
+select.flot { width: auto; max-width: 230px; padding: 6px 8px; font-size: 13px; font-weight: 600; }
+#capas { font-size: 13px; }
+#capas summary { padding: 7px 12px; font-weight: 600; cursor: pointer; }
+#capas label { margin: 0; padding: 7px 12px; font-size: 13px; white-space: nowrap; border-top: 1px solid var(--borde); }
+#ficha { padding: 10px 12px; width: 300px; }
+#ficha .fila { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#ficha small { display: block; color: var(--gris); }
+#ficha .acciones { display: flex; gap: 6px; margin-top: 8px; }
+#leyenda.oculta { display: none; }
+.inc-marca { font-size: 22px; line-height: 1; cursor: pointer; }
+
+/* ---- incidentes con el punto en el mapa ---- */
+.incidente { flex-wrap: wrap; }
+.incidente .cuerpo { min-width: 260px; }
+.mapa-fijo { position: relative; overflow: hidden; border-radius: 8px; background: #e6edf7; flex: none; }
+.mapa-fijo img { position: absolute; width: 256px; height: 256px; max-width: none; }
+.mapa-fijo i { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -22px 0 0 -9px; background: var(--rojo); border: 3px solid #fff; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.mapa-fijo small { line-height: 1.4; position: absolute; right: 0; bottom: 0; background: #ffffffcc; font-size: 9px; padding: 0 4px; color: #333; }
+.mapa-fijo.vacia { width: 220px; height: 130px; display: grid; place-items: center; color: var(--gris); }
+button.sin-borde { border: 0; padding: 0; background: none; line-height: 0; }
+.foto-inc { width: 100%; max-height: 260px; object-fit: cover; border-radius: 10px; margin-top: 12px; display: block; }
+a.boton:not(.pri) { border: 1px solid var(--borde); color: var(--texto); padding: 8px 14px; }
+@media (max-width: 800px) { .barra-mapa { right: 10px; } #b-encuadrar { top: auto; bottom: 10px; right: 50px; } #ficha { width: 100%; } }
+
+/* ---- sugerencias con IA ---- */
+.sugerencia { display: flex; flex-wrap: wrap; gap: 14px; background: #fff; border: 1px solid var(--borde); border-left: 5px solid var(--c); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+.sugerencia.hecha { opacity: .7; border-left-color: var(--verde); }
+.sugerencia .cuerpo { flex: 1; min-width: 260px; }
+.sugerencia .fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sugerencia p { margin: 6px 0; }
+.sugerencia .acciones { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.sugerencia select { width: auto; max-width: 260px; padding: 5px 8px; font-size: 14px; }
+.sugerencia .err { min-height: 0; }

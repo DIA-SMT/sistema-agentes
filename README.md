@@ -23,10 +23,10 @@ Variables en `.env.local` (no se sube al repositorio):
 | `NEXT_PUBLIC_SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` | Administrar las cuentas de Supabase Auth y guardar las fotos de incidentes en Storage (bucket privado `incidentes`). |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Verificar email y contraseña contra Supabase Auth. |
 | `ADMIN_EMAIL` | Email (o varios, separados por coma) que se autoriza solo como administrador en su primer ingreso. |
-| `OPENROUTER_API_KEY` | Activa el asistente con IA del panel. Sin ella, la solapa avisa que no está configurado. |
+| `OPENROUTER_API_KEY` | Activa el asistente con IA y las sugerencias de turnos. Sin ella, esas solapas avisan que no está configurado. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Par de claves para las notificaciones push. Se genera una sola vez con `npx web-push generate-vapid-keys`. Si se cambia, todos tienen que volver a activar los avisos. |
 | `VAPID_SUBJECT` | Dirección `https://` del sitio publicado (la piden los servicios de push). |
-| `AVISOS_PUSH` | `1` solo en el servidor publicado: es el que manda los avisos automáticos de turnos. En desarrollo se deja sin definir para no duplicarlos. |
+| `AVISOS_PUSH` | `1` solo en el servidor publicado: es el que manda los avisos automáticos y cierra los turnos de quienes se alejan y no vuelven. En desarrollo se deja sin definir para no duplicarlos. |
 | `OPENROUTER_MODEL` | Opcional. Modelo a usar; por defecto `anthropic/claude-sonnet-5.5`. |
 
 En el servidor publicado estas variables van en su archivo de entorno y hay que reiniciar el servicio para que las tome.
@@ -46,13 +46,34 @@ Se ingresa con **email y contraseña**. Las cuentas viven en **Supabase Auth**; 
 
 ## Quién ve qué
 
-- **Agente** (`/agente.html`, pensado para el celular): su puesto del día, fichar entrada, confirmar presencia cada hora, fichar salida y reportar incidentes con foto.
-- **Supervisor / Administrador** (`/panel.html`): mapa en vivo, estado de cada turno, incidentes, y altas de puestos, asignaciones (fijas por día de semana o puntuales por fecha) y personal. Solo el administrador gestiona supervisores.
+- **Agente** (`/agente.html`, pensado para el celular): su puesto del día, checklist antes de empezar, fichar entrada, confirmar presencia cada hora, fichar salida, su agenda y reportar incidentes con foto y ubicación. Funciona sin conexión.
+- **Supervisor / Administrador** (`/panel.html`): mapa en vivo, estado de cada turno, incidentes con el punto en el mapa, sugerencias de refuerzos con IA, y altas de puestos, asignaciones (fijas por día de semana o puntuales por fecha) y personal. Solo el administrador gestiona supervisores.
 
 ## Reglas de fichaje
 
-Están en `CFG`, al comienzo de `server.js`: confirmación cada 60 min, 10 min de tolerancia,
-entrada habilitada 15 min antes, radio propio de cada puesto.
+Los números están en `CFG`, al comienzo de `server.js`: confirmación cada 60 min, 10 min de tolerancia,
+entrada habilitada 15 min antes, radio propio de cada puesto. El cálculo del estado de un turno está en
+`public/reglas.js` y lo comparten el servidor y el celular.
+
+**Alejarse del puesto.** Con un turno en curso, si la posición queda a más de `radio + margenFuera` (50 m) durante
+`confirmarAlejado` (20 s), se avisa al agente y a quienes supervisan. Si no vuelve en `margenAlejado` (10 min), el turno
+se da por terminado. Quien supervisa lo puede reabrir desde el detalle del turno, y se reabre solo si después llega una
+posición que muestra que había vuelto a tiempo sin señal. Queda todo en el historial.
+
+## Sin conexión
+
+- `public/sw.js` guarda la app en el celular: después de abrirla una vez con internet, abre sin señal.
+- Los turnos de hoy y los próximos dos días quedan guardados, y también la agenda.
+- Todo lo que hace el agente (fichajes, posiciones, incidentes con foto) pasa por la cola de `public/cola.js` y se envía a
+  `/api/agente/sincronizar` cuando hay señal, con la hora en que pasó. Cada registro lleva un identificador, así un reenvío no lo duplica.
+- Lo que llegó más de 3 minutos tarde se muestra en el panel como «sin conexión», con la hora de llegada: esa hora la declara el celular.
+- El mapa no se carga hasta que el agente lo pide: en su lugar hay un dibujo con la distancia y el rumbo al puesto.
+
+## Sugerencias con IA
+
+`sugerencias.js` junta las últimas 10 semanas de turnos, ausencias e incidentes, los feriados, los lugares a reforzar que carga la
+Dirección (escuelas, eventos, obras) y lo que antes se aceptó o descartó, y propone refuerzos para una semana. No crea turnos
+hasta que una persona los acepta. A la IA se le mandan códigos en lugar de nombres y legajos.
 
 ## Publicación
 

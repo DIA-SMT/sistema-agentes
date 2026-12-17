@@ -204,6 +204,43 @@ async function usuarioDe(req) {
     JOIN usuarios u ON u.id = s.usuario_id WHERE s.token = ? AND s.vence > ? AND u.activo = 1`, [m[1], Date.now()]);
 }
 
+// ---------- agenda del agente ----------
+// Sus turnos de hoy y los próximos días, y lo que hizo en los últimos días.
+const DIAS_AGENDA = 14, DIAS_HISTORIAL = 30;
+async function agendaAgente({ yo }) {
+  const ahora = Date.now(), hoy = fechaLocal(ahora);
+  const mediodia = new Date(`${hoy}T12:00:00`).getTime();
+  const desde = fechaLocal(mediodia - DIAS_HISTORIAL * DIA), hasta = fechaLocal(mediodia + DIAS_AGENDA * DIA);
+  const [asignaciones, fichajes] = await Promise.all([
+    q(`SELECT a.id, a.agente_id, a.puesto_id, a.hora_inicio, a.hora_fin, a.fecha AS fecha_puntual, a.dias, a.notas, a.activo, a.creado,
+         u.nombre AS agente, u.legajo, u.telefono,
+         p.nombre AS puesto, p.direccion, p.lat, p.lng, p.radio, p.tipo, p.activo AS puesto_activo
+       FROM asignaciones a JOIN usuarios u ON u.id = a.agente_id JOIN puestos p ON p.id = a.puesto_id
+       WHERE a.agente_id = ? AND (a.fecha IS NULL OR (a.fecha >= ? AND a.fecha <= ?))`, [yo.id, desde, hasta]),
+    q('SELECT * FROM fichajes WHERE agente_id = ? AND fecha >= ? ORDER BY ts', [yo.id, desde]),
+  ]);
+  const proximos = [], anteriores = [];
+  for (let i = -DIAS_HISTORIAL; i <= DIAS_AGENDA; i++) {
+    const fecha = fechaLocal(mediodia + i * DIA), dia = String(diaSemana(fecha));
+    for (const a of asignaciones) {
+      if (!(a.fecha_puntual === fecha || (!a.fecha_puntual && (a.dias || '').includes(dia)))) continue;
+      const suyos = fichajes.filter((f) => f.asignacion_id === a.id && f.fecha === fecha);
+      const t = armarTurno(a, fecha, ahora, suyos);
+      // Un turno sin fichajes solo cuenta si la asignación sigue vigente y ya existía cuando empezaba.
+      const vigente = a.activo && a.puesto_activo && (i >= 0 || (a.creado || Infinity) <= t.inicio);
+      if (!suyos.length && !vigente) continue;
+      (i >= 0 ? proximos : anteriores).push({
+        fecha, hora_inicio: t.hora_inicio, hora_fin: t.hora_fin, inicio: t.inicio, estado: t.estado, fijo: t.fijo, notas: t.notas,
+        puesto: { nombre: t.puesto.nombre, direccion: t.puesto.direccion, lat: t.puesto.lat, lng: t.puesto.lng },
+        entrada: t.entrada, salida: t.salida, confirmaciones: t.confirmaciones.length,
+      });
+    }
+  }
+  proximos.sort((a, b) => a.inicio - b.inicio);
+  anteriores.sort((a, b) => b.inicio - a.inicio);
+  return { hoy, diasAgenda: DIAS_AGENDA, diasHistorial: DIAS_HISTORIAL, proximos, anteriores };
+}
+
 // ---------- notificaciones push ----------
 const horaLocal = (ms) => new Date(ms).toTimeString().slice(0, 5);
 
@@ -611,6 +648,7 @@ const rutas = [
   ['POST', '/api/push/prueba', TODOS, probarPush],
 
   ['GET', '/api/agente/turnos', ['agente'], async ({ yo }) => { const ahora = Date.now(); return { ahora, turnos: await turnosVigentes(ahora, yo.id) }; }],
+  ['GET', '/api/agente/agenda', ['agente'], agendaAgente],
   ['POST', '/api/agente/fichar', ['agente'], fichar],
   ['POST', '/api/agente/posicion', ['agente'], guardarPosicion],
 

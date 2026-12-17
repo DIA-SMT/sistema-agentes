@@ -27,10 +27,17 @@
     <div id="gps" class="aviso info">Buscando tu ubicación…</div>
     <div id="instalar" class="tarjeta instalar" hidden></div>
     <div id="avisos" class="tarjeta instalar" hidden></div>
-    <div id="turno"></div>
-    <div class="tarjeta" id="caja-mapa" hidden style="padding:6px"><div id="mapa-agente"></div></div>
-    <div id="otros"></div>
-    <div id="mis-incidentes"></div>
+    <nav class="vistas" id="vistas" aria-label="Secciones">
+      <button data-v="hoy" class="activo" aria-current="page">Hoy</button>
+      <button data-v="agenda">Mi agenda</button>
+    </nav>
+    <div id="v-hoy">
+      <div id="turno"></div>
+      <div class="tarjeta" id="caja-mapa" hidden style="padding:6px"><div id="mapa-agente"></div></div>
+      <div id="otros"></div>
+      <div id="mis-incidentes"></div>
+    </div>
+    <div id="v-agenda" hidden></div>
   </div>
 
   <div class="fab"><button id="btn-incidente">Reportar incidente</button></div>

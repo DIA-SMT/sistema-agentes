@@ -227,6 +227,52 @@ async function pantallaEncendida() {
   } else if (!enCurso && candado) candado.release().catch(() => {});
 }
 
+// ---------- mi agenda: próximos turnos y turnos anteriores ----------
+const diaLargo = (fecha, hoy) => {
+  const d = new Date(`${fecha}T12:00:00`), dif = Math.round((d - new Date(`${hoy}T12:00:00`)) / 86400000);
+  const txt = d.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'numeric' });
+  return (dif === 0 ? 'Hoy · ' : dif === 1 ? 'Mañana · ' : '') + txt;
+};
+const porDia = (lista) => { const m = new Map(); for (const t of lista) m.set(t.fecha, [...(m.get(t.fecha) || []), t]); return [...m]; };
+
+async function verAgenda() {
+  const caja = $('#v-agenda');
+  if (!caja.innerHTML) caja.innerHTML = '<div class="tarjeta gris">Cargando tu agenda…</div>';
+  let ag;
+  try { ag = await api('/api/agente/agenda'); } catch (e) { caja.innerHTML = `<div class="aviso mal">${esc(e.message)}</div>`; return; }
+
+  const proximos = porDia(ag.proximos).map(([fecha, ts]) => `<h3 class="dia">${diaLargo(fecha, ag.hoy)}</h3>` + ts.map((t) => `<div class="tarjeta item">
+      <div class="fila"><b class="horas">${t.hora_inicio} – ${t.hora_fin}</b>${fecha === ag.hoy ? chip(t.estado) : `<span class="gris">${t.fijo ? 'Fijo ↻' : 'Solo este día'}</span>`}</div>
+      <div class="lugar">${esc(t.puesto.nombre)}</div>
+      ${t.puesto.direccion ? `<div class="gris">${esc(t.puesto.direccion)}</div>` : ''}
+      ${t.notas ? `<p class="nota">${esc(t.notas)}</p>` : ''}
+      <a class="llegar" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${t.puesto.lat},${t.puesto.lng}">Cómo llegar →</a>
+    </div>`).join('')).join('');
+
+  const hechos = ag.anteriores.filter((t) => t.entrada).length, faltas = ag.anteriores.filter((t) => t.estado === 'no_se_presento').length;
+  const anteriores = ag.anteriores.map((t) => `<li>
+      <div class="fila"><b>${new Date(`${t.fecha}T12:00:00`).toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'numeric' })} · ${t.hora_inicio}–${t.hora_fin}</b>${chip(t.estado)}</div>
+      <div>${esc(t.puesto.nombre)}</div>
+      <small class="gris">${t.entrada ? `Entrada ${hora(t.entrada)}${t.salida ? ` · Salida ${hora(t.salida)}` : ' · sin fichar salida'}${t.confirmaciones ? ` · ${t.confirmaciones} confirmación(es)` : ''}` : 'Sin fichajes'}</small>
+    </li>`).join('');
+
+  caja.innerHTML = `<h2 class="seccion">Próximos ${ag.diasAgenda} días</h2>
+    ${proximos || '<div class="tarjeta gris">No tenés turnos asignados en los próximos días.</div>'}
+    <h2 class="seccion">Turnos anteriores</h2>
+    ${ag.anteriores.length ? `<div class="tarjeta"><p class="gris" style="margin:0 0 6px">Últimos ${ag.diasHistorial} días: <b>${hechos}</b> turno(s) trabajado(s)${faltas ? ` · <b>${faltas}</b> sin presentarse` : ''}.</p><ul class="otros anteriores">${anteriores}</ul></div>`
+      : '<div class="tarjeta gris">Todavía no hay turnos anteriores para mostrar.</div>'}`;
+}
+
+function elegirVista(v) {
+  for (const b of document.querySelectorAll('#vistas button')) {
+    b.classList.toggle('activo', b.dataset.v === v);
+    if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  $('#v-hoy').hidden = v !== 'hoy';
+  $('#v-agenda').hidden = v !== 'agenda';
+  if (v === 'agenda') verAgenda(); else { pintar(); mapa?.invalidateSize(); }
+}
+
 // ---------- avisos en el celular (push) ----------
 async function pintarAvisos(error) {
   const caja = $('#avisos');
@@ -342,5 +388,6 @@ function prepararIncidentes() {
   setInterval(tic, 1000);
   pintarInstalar();
   pintarAvisos();
+  document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => elegirVista(b.dataset.v); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { cargar(); enviarPosicion(); } });
 })();

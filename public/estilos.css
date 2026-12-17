@@ -241,3 +241,19 @@ label.tilde input { width: auto; }
 .pasos li small { display: block; color: var(--gris); }
 .barra h1 i { font-style: normal; }
 @media (max-width: 700px) { .panel .barra h1 i { display: none; } }
+
+/* ---- agente: Hoy / Mi agenda ---- */
+.vistas { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 14px; background: #e6edf7; border-radius: 12px; }
+.vistas button { border: 0; background: none; border-radius: 9px; padding: 10px; font-weight: 600; color: var(--gris); }
+.vistas button.activo { background: #fff; color: var(--azul2); box-shadow: 0 1px 3px rgba(10, 30, 61, .15); }
+h2.seccion { font-size: 16px; margin: 18px 2px 10px; }
+h2.seccion:first-child { margin-top: 2px; }
+h3.dia { font-size: 13px; font-weight: 600; color: var(--gris); text-transform: capitalize; margin: 14px 2px 6px; }
+.tarjeta.item { margin-bottom: 8px; padding: 12px 14px; }
+.tarjeta .fila { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.item .horas { font-size: 18px; font-variant-numeric: tabular-nums; color: var(--azul); }
+.item .lugar { font-weight: 600; margin-top: 2px; }
+.item .nota { margin: 6px 0 0; padding: 6px 9px; background: var(--fondo); border-radius: 8px; font-size: 14px; }
+.item .llegar { display: inline-block; margin-top: 8px; font-weight: 600; color: var(--azul2); text-decoration: none; }
+.anteriores li { display: block; }
+.anteriores li small { display: block; }

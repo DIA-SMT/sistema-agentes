@@ -419,27 +419,91 @@ async function cuentasPendientes() {
 const ROLES = ['admin', 'supervisor', 'agente'];
 const claveValida = (c) => String(c || '').length >= 8;
 
-async function crearUsuario({ body }) {
-  const legajo = texto(body.legajo, 40), nombre = texto(body.nombre, 80);
-  if (!legajo || !nombre) throw mal('Faltan el nombre o el legajo.');
-  if (!ROLES.includes(body.rol)) throw mal('Elegí un rol.');
-  if (await q1('SELECT 1 AS x FROM usuarios WHERE lower(legajo) = lower(?)', [legajo])) throw mal('Ya existe un usuario con ese legajo.');
+// Contraseña inicial fácil de dictar: sin letras ni números que se confundan (l/1, o/0).
+function generarClave() {
+  const letras = 'abcdefghjkmnpqrstuvwxyz', numeros = '23456789';
+  const de = (abc, n) => Array.from({ length: n }, () => abc[crypto.randomInt(abc.length)]).join('');
+  return `${de(letras, 4)}-${de(numeros, 4)}-${de(letras, 3)}`;
+}
 
-  let cuenta;
+// Si no se carga legajo se arma uno a partir del email (se puede corregir después).
+async function legajoLibre(pedido, email) {
+  const legajo = texto(pedido, 40);
+  if (legajo) {
+    if (await q1('SELECT 1 AS x FROM usuarios WHERE lower(legajo) = lower(?)', [legajo])) throw mal(`Ya existe un usuario con el legajo ${legajo}.`);
+    return legajo;
+  }
+  const base = (String(email).split('@')[0].replace(/[^a-z0-9]/gi, '').toUpperCase() || 'USUARIO').slice(0, 30);
+  for (let i = 0; i < 50; i++) {
+    const candidato = i ? `${base}-${i + 1}` : base;
+    if (!await q1('SELECT 1 AS x FROM usuarios WHERE lower(legajo) = lower(?)', [candidato])) return candidato;
+  }
+  throw mal('Cargá un legajo para esta persona.');
+}
+
+// Devuelve { id, email, clave }. "clave" viene solo si la contraseña la generó el sistema:
+// se muestra una única vez a quien administra para que se la pase a la persona.
+async function altaUsuario(body) {
+  const nombre = texto(body.nombre, 80);
+  if (!nombre) throw mal('Falta el nombre.');
+  if (!ROLES.includes(body.rol)) throw mal('Elegí un rol.');
+
   if (body.auth_id) {
     // Autorizar una cuenta que ya existe en Supabase Auth.
-    cuenta = (await cuentasPendientes()).find((c) => c.id === body.auth_id);
+    const cuenta = (await cuentasPendientes()).find((c) => c.id === body.auth_id);
     if (!cuenta) throw mal('Esa cuenta ya fue autorizada o no existe más en Supabase Auth.');
+    const legajo = await legajoLibre(body.legajo, cuenta.email);
     if (!cuenta.confirmado) await auth.actualizarCuenta(cuenta.id, { email_confirm: true });
-  } else {
-    const email = texto(body.email, 120).toLowerCase();
-    if (!auth.esEmail(email)) throw mal('Ingresá un email válido.');
-    if (!claveValida(body.password)) throw mal('La contraseña inicial debe tener al menos 8 caracteres.');
-    cuenta = await auth.crearCuenta(email, String(body.password));
+    const r = await q1('INSERT INTO usuarios (legajo, nombre, telefono, rol, auth_id, email) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+      [legajo, nombre, texto(body.telefono, 40), body.rol, cuenta.id, cuenta.email]);
+    return { id: r.id, email: cuenta.email };
   }
+
+  const email = texto(body.email, 120).toLowerCase();
+  if (!auth.esEmail(email)) throw mal('Ingresá un email válido.');
+  if (body.password && !claveValida(body.password)) throw mal('La contraseña inicial debe tener al menos 8 caracteres.');
+  const legajo = await legajoLibre(body.legajo, email);
+  const clave = body.password ? null : generarClave();
+  const cuenta = await auth.crearCuenta(email, clave || String(body.password));
   const r = await q1('INSERT INTO usuarios (legajo, nombre, telefono, rol, auth_id, email) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
     [legajo, nombre, texto(body.telefono, 40), body.rol, cuenta.id, cuenta.email]);
-  return { id: r.id };
+  return { id: r.id, email: cuenta.email, ...(clave ? { clave } : {}) };
+}
+
+const crearUsuario = ({ body }) => altaUsuario(body);
+
+// Alta de varias personas juntas (por ejemplo, pegadas desde una planilla). Cada una se informa por separado.
+async function crearUsuarios({ body }) {
+  const personas = Array.isArray(body.personas) ? body.personas : [];
+  if (!personas.length) throw mal('No hay personas para cargar.');
+  if (personas.length > 60) throw mal('Cargá hasta 60 personas por vez.');
+  const rol = ROLES.includes(body.rol) ? body.rol : 'agente';
+  const resultados = [];
+  for (const p of personas) {
+    const dato = { nombre: texto(p?.nombre, 80), email: texto(p?.email, 120).toLowerCase(), telefono: texto(p?.telefono, 40) };
+    try {
+      const r = await altaUsuario({ nombre: dato.nombre, email: dato.email, legajo: p?.legajo, telefono: dato.telefono, rol });
+      resultados.push({ ...dato, ok: true, clave: r.clave });
+    } catch (e) {
+      resultados.push({ ...dato, ok: false, error: e.status && e.status < 500 ? e.message : 'No se pudo crear la cuenta.' });
+    }
+  }
+  return { resultados };
+}
+
+// Cada persona puede cambiar su propia contraseña sabiendo la actual.
+async function cambiarMiClave({ body, yo }) {
+  const u = await q1('SELECT auth_id, email FROM usuarios WHERE id = ?', [yo.id]);
+  if (!u?.auth_id) throw mal('Tu usuario no tiene cuenta de ingreso.');
+  if (!claveValida(body.nueva)) throw mal('La contraseña nueva debe tener al menos 8 caracteres.');
+  if (body.nueva === body.actual) throw mal('La contraseña nueva tiene que ser distinta de la actual.');
+  try { await auth.ingresar(u.email, String(body.actual || '')); } catch (e) {
+    if (e.status === 401) throw mal('La contraseña actual no es correcta.');
+    throw e;
+  }
+  await auth.actualizarCuenta(u.auth_id, { password: String(body.nueva) });
+  await q('DELETE FROM sesiones WHERE usuario_id = ? AND token != ?', [yo.id, yo.token]);
+  return { ok: true };
 }
 
 async function editarUsuario({ body, yo, params }) {
@@ -451,15 +515,16 @@ async function editarUsuario({ body, yo, params }) {
   const activo = inactivo(body.activo) ? 0 : 1;
   if (u.id === yo.id && (!activo || body.rol !== u.rol)) throw mal('No podés desactivarte ni cambiar tu propio rol.');
   if (await q1('SELECT 1 AS x FROM usuarios WHERE lower(legajo) = lower(?) AND id != ?', [legajo, u.id])) throw mal('Ya existe otro usuario con ese legajo.');
-  if (body.password) {
+  const clave = body.regenerar ? generarClave() : null; // contraseña nueva generada por el sistema
+  if (clave || body.password) {
     if (!u.auth_id) throw mal('Este usuario no tiene cuenta de ingreso: no se le puede poner contraseña.');
-    if (!claveValida(body.password)) throw mal('La contraseña debe tener al menos 8 caracteres.');
-    await auth.actualizarCuenta(u.auth_id, { password: String(body.password) });
+    if (!clave && !claveValida(body.password)) throw mal('La contraseña debe tener al menos 8 caracteres.');
+    await auth.actualizarCuenta(u.auth_id, { password: clave || String(body.password) });
     await q('DELETE FROM sesiones WHERE usuario_id = ? AND token != ?', [u.id, yo.token]);
   }
   await q('UPDATE usuarios SET nombre = ?, legajo = ?, telefono = ?, rol = ?, activo = ? WHERE id = ?', [nombre, legajo, texto(body.telefono, 40), body.rol, activo, u.id]);
   if (!activo) await q('DELETE FROM sesiones WHERE usuario_id = ?', [u.id]);
-  return { ok: true };
+  return { ok: true, email: u.email, ...(clave ? { clave } : {}) };
 }
 
 // ---------- ABM asignaciones ----------
@@ -562,6 +627,8 @@ const rutas = [
   ['GET', '/api/usuarios', MANDO, listarUsuarios],
   ['GET', '/api/usuarios/pendientes', ['admin'], cuentasPendientes],
   ['POST', '/api/usuarios', ['admin'], crearUsuario],
+  ['POST', '/api/usuarios/lote', ['admin'], crearUsuarios],
+  ['POST', '/api/yo/clave', TODOS, cambiarMiClave],
   ['PUT', '/api/usuarios/:id', ['admin'], editarUsuario],
   ['GET', '/api/asignaciones', MANDO, listarAsignaciones],
   ['POST', '/api/asignaciones', MANDO, crearAsignacion],

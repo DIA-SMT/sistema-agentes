@@ -85,6 +85,32 @@ async function pushDesactivar() {
   await sub.unsubscribe().catch(() => {});
 }
 
+// ---------- mi contraseña ----------
+function abrirMiCuenta() {
+  let dlg = document.querySelector('#dlg-clave');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'dlg-clave'; document.body.append(dlg); }
+  dlg.innerHTML = `<form><h3>Cambiar mi contraseña</h3>
+    <label>Contraseña actual</label><input type="password" name="actual" required autocomplete="current-password">
+    <label>Contraseña nueva</label><input type="password" name="nueva" required minlength="8" autocomplete="new-password">
+    <p class="ayuda">Mínimo 8 caracteres.</p>
+    <label>Repetir la contraseña nueva</label><input type="password" name="otra" required minlength="8" autocomplete="new-password">
+    <p class="err"></p>
+    <div class="acciones"><button type="button" data-x>Cancelar</button><button class="pri">Cambiar</button></div></form>`;
+  const form = dlg.querySelector('form'), err = form.querySelector('.err');
+  dlg.querySelector('[data-x]').onclick = () => dlg.close();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const el = form.elements;
+    if (el.nueva.value !== el.otra.value) { err.textContent = 'Las dos contraseñas nuevas no coinciden.'; return; }
+    try {
+      await api('/api/yo/clave', 'POST', { actual: el.actual.value, nueva: el.nueva.value });
+      dlg.innerHTML = '<h3>Contraseña cambiada</h3><p>Desde ahora ingresás con la nueva.</p><div class="acciones"><button class="pri">Listo</button></div>';
+      dlg.querySelector('button').onclick = () => dlg.close();
+    } catch (x) { err.textContent = x.message; }
+  };
+  dlg.showModal();
+}
+
 async function salir() {
   await pushDesactivar().catch(() => {}); // este dispositivo deja de recibir avisos de esta persona
   await api('/api/logout', 'POST').catch(() => {});

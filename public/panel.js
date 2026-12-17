@@ -97,9 +97,29 @@ function pintarVivo() {
       ${['programado', 'no_se_presento', 'finalizado'].includes(t.estado) ? '' : `<small>${ubic}</small>`}
       ${t.intentosFuera ? `<small style="color:#b45309">${t.intentosFuera} intento(s) de fichar fuera del radio</small>` : ''}
     </button>`;
-  }).join('') : `<div class="vacio">${estado.turnos.length ? 'Ningún turno coincide con la búsqueda.' : 'No hay turnos asignados para hoy. Se cargan en la solapa Asignaciones.'}</div>`;
+  }).join('') : estado.turnos.length ? '<div class="vacio">Ningún turno coincide con la búsqueda.</div>' : primerosPasos();
+  $('#turnos').querySelectorAll('[data-ir]').forEach((b) => { b.onclick = () => $(`#tabs [data-t=${b.dataset.ir}]`).click(); });
   $('#turnos').querySelectorAll('.turno').forEach((d) => { d.onclick = () => abrirDetalle(estado.turnos.find((x) => claveTurno(x) === d.dataset.k)); });
   pintarMapa();
+}
+
+// Cuando no hay turnos hoy, se muestra qué falta cargar y adónde ir.
+let inventario = null;
+function primerosPasos() {
+  if (!inventario) {
+    inventario = {};
+    Promise.all([api('/api/puestos'), api('/api/usuarios')]).then(([ps, us]) => {
+      inventario = { puestos: ps.filter((x) => x.activo).length, agentes: us.filter((u) => u.rol === 'agente' && u.activo && u.con_cuenta).length, listo: true };
+      pintarVivo();
+    }).catch(() => {});
+  }
+  if (!inventario.listo) return '<div class="vacio">No hay turnos asignados para hoy.</div>';
+  const paso = (hecho, titulo, detalle, ir, boton) => `<li class="${hecho ? 'hecho' : ''}"><div><b>${titulo}</b><small>${detalle}</small></div><button class="chico ${hecho ? '' : 'pri'}" data-ir="${ir}">${boton}</button></li>`;
+  return `<div class="pasos"><h3>No hay turnos para hoy</h3><p class="gris">Para empezar a controlar hacen falta tres cosas:</p><ol>
+    ${paso(inventario.puestos, 'Puestos', inventario.puestos ? `${inventario.puestos} cargado(s)` : 'Los lugares donde tienen que estar los agentes.', 'puestos', inventario.puestos ? 'Ver' : 'Cargar')}
+    ${paso(inventario.agentes, 'Agentes', inventario.agentes ? `${inventario.agentes} con cuenta para ingresar` : 'Cada agente entra con su email y una contraseña.', 'personal', inventario.agentes ? 'Ver' : 'Cargar')}
+    ${paso(false, 'Turnos', 'Quién va a cada puesto y en qué horario.', 'asignaciones', 'Asignar')}
+  </ol></div>`;
 }
 
 // Detalle de un turno: datos de contacto y línea de tiempo de lo que pasó y lo que falta.
@@ -207,9 +227,10 @@ function campoHTML(c, v) {
   return `<div data-campo="${c.n}"><label>${esc(c.l)}</label>${ctl}${c.ayuda ? `<p class="ayuda">${esc(c.ayuda)}</p>` : ''}</div>`;
 }
 
-function abrirForm({ titulo, campos, valores = {}, guardar, borrar, despues }) {
+function abrirForm({ titulo, campos, valores = {}, guardar, borrar, despues, extras = [] }) {
   const dlg = $('#dlg');
   dlg.innerHTML = `<form><h3>${esc(titulo)}</h3>${campos.map((c) => campoHTML(c, valores)).join('')}
+    ${extras.map((x, i) => `<button type="button" class="enlace" data-extra="${i}">${esc(x.texto)}</button>`).join('')}
     <p class="err"></p><div class="acciones">${borrar ? '<button type="button" class="peligro" data-b style="margin-right:auto">Quitar</button>' : ''}<button type="button" data-x>Cancelar</button><button class="pri">Guardar</button></div></form>`;
   const form = $('form', dlg);
   $('[data-x]', dlg).onclick = () => dlg.close();
@@ -217,6 +238,9 @@ function abrirForm({ titulo, campos, valores = {}, guardar, borrar, despues }) {
     if (!confirm('¿Quitar esta asignación?')) return;
     try { await borrar(); dlg.close(); } catch (err) { $('.err', form).textContent = err.message; }
   };
+  dlg.querySelectorAll('[data-extra]').forEach((b) => {
+    b.onclick = async () => { try { await extras[b.dataset.extra].accion(); } catch (err) { $('.err', form).textContent = err.message; } };
+  });
   despues?.(form);
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -288,13 +312,125 @@ const ROLES = [['agente', 'Agente'], ['supervisor', 'Supervisor'], ['admin', 'Ad
 const esAdmin = () => yo.rol === 'admin';
 const CAMPOS_PERSONA = [
   { n: 'nombre', l: 'Nombre y apellido', req: true },
-  { n: 'legajo', l: 'Legajo', req: true },
-  { n: 'telefono', l: 'Teléfono' },
   { n: 'rol', l: 'Rol', t: 'select', ops: ROLES },
+  { n: 'telefono', l: 'Teléfono (opcional)', t: 'tel', ayuda: 'Sirve para llamar a la persona desde el panel.' },
+  { n: 'legajo', l: 'Legajo (opcional)', ayuda: 'Si lo dejás vacío se arma uno a partir del email. Se puede corregir después.' },
 ];
 
+async function copiar(txt, boton) {
+  try { await navigator.clipboard.writeText(txt); } catch {
+    const t = Object.assign(document.createElement('textarea'), { value: txt });
+    $('#dlg').append(t); t.select(); document.execCommand('copy'); t.remove();
+  }
+  if (boton) { const antes = boton.textContent; boton.textContent = 'Copiado ✓'; setTimeout(() => { boton.textContent = antes; }, 1800); }
+}
+
+// Muestra los datos de ingreso recién creados. Las contraseñas no se guardan en ningún lado: es la única vez que se ven.
+// lista: [{ nombre, email, clave, ok, error }]
+function mostrarAcceso(lista, { titulo, agenteId } = {}) {
+  const dlg = $('#dlg'), sitio = location.origin;
+  const bien = lista.filter((x) => x.ok !== false), mal = lista.filter((x) => x.ok === false);
+  const uno = lista.length === 1 && bien.length === 1 ? bien[0] : null;
+  const mensaje = (x) => `Tránsito SMT · datos de ingreso\nPágina: ${sitio}\nUsuario: ${x.email}\nContraseña: ${x.clave}\nDespués podés cambiar la contraseña con el botón de la llave.`;
+  dlg.innerHTML = `<div class="acceso"><h3>${esc(titulo || (uno ? 'Usuario creado' : `${bien.length} usuario(s) creado(s)`))}</h3>
+    ${uno ? `<p class="gris">Pasale estos datos a <b>${esc(uno.nombre)}</b>:</p>
+      <dl class="credencial"><dt>Página</dt><dd>${esc(sitio)}</dd><dt>Usuario</dt><dd>${esc(uno.email)}</dd><dt>Contraseña</dt><dd><code>${esc(uno.clave)}</code></dd></dl>`
+    : bien.length ? `<div class="envoltura" style="max-height:40vh;overflow:auto">${tabla(['Nombre', 'Usuario', 'Contraseña'], bien.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.email)}</td><td><code>${esc(x.clave)}</code></td></tr>`))}</div>` : ''}
+    ${mal.length ? `<div class="aviso mal" style="margin-top:12px"><b>${mal.length} no se pudieron crear:</b><ul style="margin:6px 0 0;padding-left:18px">${mal.map((x) => `<li>${esc(x.nombre || x.email || '(sin nombre)')}: ${esc(x.error)}</li>`).join('')}</ul></div>` : ''}
+    ${bien.length ? '<p class="aviso info" style="margin-top:12px">Guardá o enviá estos datos ahora: por seguridad, las contraseñas no se vuelven a mostrar. Si se pierde una, se genera otra desde Editar.</p>' : ''}
+    <div class="acciones">
+      ${bien.length ? `<button data-copiar>${uno ? 'Copiar datos' : 'Copiar todo'}</button>` : ''}
+      ${uno && navigator.share ? '<button data-compartir>Compartir</button>' : ''}
+      ${!uno && bien.length ? '<button data-csv>Descargar planilla</button>' : ''}
+      ${uno && agenteId ? '<button data-turno>Asignarle un turno</button>' : ''}
+      <button class="pri" data-x>Listo</button>
+    </div></div>`;
+  const todo = uno ? mensaje(uno) : bien.map((x) => [x.nombre, x.email, x.clave].join('\t')).join('\n');
+  $('[data-x]', dlg).onclick = () => dlg.close();
+  const bc = $('[data-copiar]', dlg); if (bc) bc.onclick = () => copiar(todo, bc);
+  const bs = $('[data-compartir]', dlg); if (bs) bs.onclick = () => navigator.share({ text: mensaje(uno) }).catch(() => {});
+  const bv = $('[data-csv]', dlg);
+  if (bv) bv.onclick = () => {
+    const celda = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csv = '\ufeff' + [['Nombre', 'Usuario', 'Contraseña', 'Página'], ...bien.map((x) => [x.nombre, x.email, x.clave, sitio])].map((f) => f.map(celda).join(';')).join('\r\n');
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: 'usuarios-transito.csv' });
+    a.click(); URL.revokeObjectURL(a.href);
+  };
+  const bt = $('[data-turno]', dlg);
+  if (bt) bt.onclick = async () => { dlg.close(); $('#tabs [data-t=asignaciones]').click(); await verAsignaciones(); formAsignacion({ agente_id: agenteId, fecha: hoyISO() }); };
+  if (!dlg.open) dlg.showModal();
+}
+
+function nuevoUsuario() {
+  abrirForm({
+    titulo: 'Nuevo usuario',
+    valores: { rol: 'agente' },
+    campos: [
+      CAMPOS_PERSONA[0],
+      { n: 'email', l: 'Email', t: 'email', req: true, attrs: 'autocomplete="off"', ayuda: 'Es su usuario para ingresar. La contraseña la genera el sistema y te la muestra al guardar.' },
+      ...CAMPOS_PERSONA.slice(1),
+    ],
+    guardar: async (v) => {
+      const r = await api('/api/usuarios', 'POST', v);
+      await verPersonal();
+      setTimeout(() => mostrarAcceso([{ nombre: v.nombre, email: r.email, clave: r.clave }], { agenteId: v.rol === 'agente' ? r.id : null }), 0);
+    },
+  });
+}
+
+// Una persona por línea, con las columnas en cualquier orden razonable: nombre, email, legajo, teléfono.
+function leerPersonas(txt) {
+  const vistos = new Set();
+  return txt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((linea) => {
+    const sep = linea.includes('\t') ? '\t' : linea.includes(';') ? ';' : ',';
+    const cols = linea.split(sep).map((c) => c.trim()).filter(Boolean);
+    const iE = cols.findIndex((c) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c));
+    const email = iE >= 0 ? cols.splice(iE, 1)[0].toLowerCase() : '';
+    const [nombre = '', ...resto] = cols;
+    let legajo = '', telefono = '';
+    if (resto.length >= 2) [legajo, telefono] = resto;
+    else if (resto.length === 1) { if (/^\+/.test(resto[0]) || resto[0].replace(/\D/g, '').length >= 10) telefono = resto[0]; else legajo = resto[0]; }
+    let error = !nombre ? 'falta el nombre' : !email ? 'falta el email' : vistos.has(email) ? 'email repetido' : '';
+    if (!email && /nombre|apellido/i.test(linea)) error = 'encabezado';
+    vistos.add(email);
+    return { nombre, email, legajo, telefono, error };
+  }).filter((x) => x.error !== 'encabezado');
+}
+
+function cargarVarios() {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form><h3>Cargar varios agentes</h3>
+    <p class="gris" style="margin:0">Pegá una persona por línea con <b>nombre, email, legajo y teléfono</b> (legajo y teléfono son opcionales). Podés copiar las columnas directamente desde Excel.</p>
+    <label>Lista de personas</label>
+    <textarea name="lista" rows="8" placeholder="Juan Pérez, jperez@ejemplo.com, 1234, 381 555 0000&#10;María Gómez, mgomez@ejemplo.com"></textarea>
+    <div id="vista-varios" class="ayuda"></div>
+    <p class="err"></p>
+    <div class="acciones"><button type="button" data-x>Cancelar</button><button class="pri" disabled>Crear usuarios</button></div></form>`;
+  const form = $('form', dlg), btn = $('button.pri', form);
+  let personas = [];
+  form.elements.lista.oninput = () => {
+    personas = leerPersonas(form.elements.lista.value);
+    const bien = personas.filter((x) => !x.error), con = personas.filter((x) => x.error);
+    btn.disabled = !bien.length; btn.textContent = bien.length ? `Crear ${bien.length} usuario(s)` : 'Crear usuarios';
+    $('#vista-varios').innerHTML = personas.length ? `<b>${bien.length}</b> lista(s) para crear${con.length ? ` · <b style="color:#991b1b">${con.length} con problemas</b> (no se van a crear): ${con.map((x) => `${esc(x.nombre || x.email || '?')} (${x.error})`).join(', ')}` : ''}` : '';
+  };
+  $('[data-x]', dlg).onclick = () => dlg.close();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const bien = personas.filter((x) => !x.error);
+    if (bien.length > 60) { $('.err', form).textContent = 'Cargá hasta 60 personas por vez.'; return; }
+    btn.disabled = true; btn.textContent = 'Creando… puede tardar un momento';
+    try {
+      const r = await api('/api/usuarios/lote', 'POST', { personas: bien, rol: 'agente' });
+      await verPersonal();
+      mostrarAcceso(r.resultados);
+    } catch (err) { $('.err', form).textContent = err.message; btn.disabled = false; btn.textContent = 'Reintentar'; }
+  };
+  dlg.showModal();
+}
+
 async function verPersonal() {
-  $('#b-usuario').hidden = !esAdmin();
+  $('#b-usuario').hidden = $('#b-varios').hidden = !esAdmin();
   let pendientes = [];
   [usuarios, pendientes] = await Promise.all([api('/api/usuarios'), esAdmin() ? api('/api/usuarios/pendientes').catch(() => []) : []]);
 
@@ -328,8 +464,12 @@ async function verPersonal() {
         campos: [
           ...CAMPOS_PERSONA,
           { n: 'activo', l: 'Estado', t: 'select', ops: [['1', 'Activo'], ['0', 'Inactivo (no puede ingresar)']] },
-          ...(u.con_cuenta ? [{ n: 'password', l: 'Nueva contraseña', t: 'password', ayuda: 'Dejar vacío para no cambiarla. Mínimo 8 caracteres.', attrs: 'autocomplete="new-password"' }] : []),
         ],
+        extras: u.con_cuenta ? [{ texto: 'Generar una contraseña nueva', accion: async () => {
+          if (!confirm(`Se reemplaza la contraseña de ${u.nombre} y se cierran sus sesiones. ¿Continuar?`)) return;
+          const r = await api('/api/usuarios/' + u.id, 'PUT', { ...u, regenerar: true });
+          mostrarAcceso([{ nombre: u.nombre, email: r.email, clave: r.clave }], { titulo: 'Contraseña nueva' });
+        } }] : [],
         guardar: async (v) => { await api('/api/usuarios/' + u.id, 'PUT', v); await verPersonal(); },
       });
     };
@@ -342,37 +482,73 @@ const sumarDias = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n);
 const lunesDe = (d) => sumarDias(new Date(d.getFullYear(), d.getMonth(), d.getDate()), -((d.getDay() + 6) % 7));
 let semana = lunesDe(new Date());
 
+// Horarios habituales: un toque completa "Desde" y "Hasta".
+const TURNOS_RAPIDOS = [['Mañana', '07:00', '13:00'], ['Tarde', '13:00', '19:00'], ['Noche', '19:00', '01:00']];
+
 // valores: { id?, agente_id, puesto_id, hora_inicio, hora_fin, fecha, dias, notas }
+// Trabaja sobre la semana que se está viendo: se pueden marcar varios días de una vez.
 function formAsignacion(valores, titulo) {
   const agentes = usuarios.filter((u) => u.rol === 'agente' && u.activo);
-  abrirForm({
-    titulo,
-    valores: { ...valores, modo: valores.fecha ? 'dia' : 'fija' },
-    campos: [
-      { n: 'agente_id', l: 'Agente', t: 'select', req: true, ops: [['', 'Elegir…'], ...agentes.map((u) => [u.id, `${u.nombre} (${u.legajo})`])] },
-      { n: 'puesto_id', l: 'Puesto', t: 'select', req: true, ops: [['', 'Elegir…'], ...puestos.filter((x) => x.activo).map((x) => [x.id, x.nombre])] },
-      { n: 'hora_inicio', l: 'Desde', t: 'time', req: true },
-      { n: 'hora_fin', l: 'Hasta', t: 'time', req: true, ayuda: 'Si es menor que "Desde", el turno termina al día siguiente.' },
-      { n: 'modo', l: '¿Cuándo?', t: 'select', ops: [['dia', 'Solo un día'], ['fija', 'Todas las semanas (turno fijo)']] },
-      { n: 'fecha', l: 'Día', t: 'date' },
-      { n: 'dias', l: 'Días de la semana', t: 'dias' },
-      { n: 'notas', l: 'Indicaciones para el agente' },
-    ],
-    despues: (form) => {
-      const alternar = () => {
-        const fija = form.elements.modo.value === 'fija';
-        $('[data-campo=fecha]', form).hidden = fija;
-        $('[data-campo=dias]', form).hidden = !fija;
-      };
-      form.elements.modo.onchange = alternar; alternar();
-    },
-    guardar: async (v) => {
-      if (v.modo === 'fija') v.fecha = ''; else { v.dias = ''; if (!v.fecha) throw new Error('Elegí el día.'); }
-      await api(valores.id ? '/api/asignaciones/' + valores.id : '/api/asignaciones', valores.id ? 'PUT' : 'POST', v);
-      await verAsignaciones(); refrescar();
-    },
-    borrar: valores.id ? async () => { await api('/api/asignaciones/' + valores.id, 'DELETE'); await verAsignaciones(); refrescar(); } : null,
-  });
+  const edita = !!valores.id;
+  const dias = [...Array(7)].map((_, i) => sumarDias(semana, i));
+  const fija = edita && !valores.fecha;
+  const marcados = new Set(fija ? String(valores.dias || '').split('')
+    : dias.filter((d) => isoDe(d) === valores.fecha).map((d) => String(d.getDay())));
+  let ultimo = {};
+  try { ultimo = JSON.parse(localStorage.getItem('transito-ultimo-turno')) || {}; } catch {}
+  const v = { hora_inicio: ultimo.hora_inicio || '07:00', hora_fin: ultimo.hora_fin || '13:00', puesto_id: ultimo.puesto_id, ...valores };
+  const agente = agentes.find((u) => u.id === Number(v.agente_id));
+  const fijoAgente = !edita && agente; // viene de una celda de la grilla: el agente ya está elegido
+  const ops = (lista, val, vacio) => (vacio ? '<option value="">Elegir…</option>' : '') + lista.map(([k, t]) => `<option value="${k}" ${String(k) === String(val) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form class="f-turno"><h3>${esc(titulo || (fijoAgente ? `Turno para ${agente.nombre}` : edita ? 'Editar turno' : 'Nuevo turno'))}</h3>
+    ${fijoAgente ? `<input type="hidden" name="agente_id" value="${agente.id}">`
+      : `<label>Agente</label><select name="agente_id" required>${ops(agentes.map((u) => [u.id, `${u.nombre} (${u.legajo})`]), v.agente_id, true)}</select>`}
+    <label>Puesto</label><select name="puesto_id" required>${ops(puestos.filter((x) => x.activo || x.id === v.puesto_id).map((x) => [x.id, x.nombre]), v.puesto_id, true)}</select>
+    <label>Horario</label>
+    <div class="chips">${TURNOS_RAPIDOS.map(([n, a, b]) => `<button type="button" data-h="${a}|${b}">${n} <small>${a.slice(0, 2)}–${b.slice(0, 2)}</small></button>`).join('')}</div>
+    <div class="dos"><div><label>Desde</label><input type="time" name="hora_inicio" value="${esc(v.hora_inicio)}" required></div>
+      <div><label>Hasta</label><input type="time" name="hora_fin" value="${esc(v.hora_fin)}" required></div></div>
+    <p class="ayuda" data-cruza hidden>Este turno termina al día siguiente.</p>
+    <label>Días</label>
+    <div class="dias">${dias.map((d) => `<label><input type="checkbox" name="dia" value="${d.getDay()}" ${marcados.has(String(d.getDay())) ? 'checked' : ''}>${DIAS[d.getDay()]}<small> ${p2(d.getDate())}/${p2(d.getMonth() + 1)}</small></label>`).join('')}</div>
+    <label class="tilde"><input type="checkbox" name="fija" ${fija ? 'checked' : ''}> Repetir todas las semanas (turno fijo)</label>
+    <details ${v.notas ? 'open' : ''}><summary>Indicaciones para el agente (opcional)</summary><textarea name="notas" rows="2">${esc(v.notas || '')}</textarea></details>
+    <p class="err"></p>
+    <div class="acciones">${edita ? '<button type="button" class="peligro" data-b style="margin-right:auto">Quitar</button>' : ''}<button type="button" data-x>Cancelar</button><button class="pri">Guardar</button></div></form>`;
+  const form = $('form', dlg), el = form.elements, err = $('.err', form), btn = $('button.pri', form);
+  const pintar = () => {
+    form.classList.toggle('fija', el.fija.checked);
+    $('[data-cruza]', form).hidden = !(el.hora_inicio.value && el.hora_fin.value && el.hora_fin.value < el.hora_inicio.value);
+    form.querySelectorAll('[data-h]').forEach((b) => b.classList.toggle('activo', b.dataset.h === `${el.hora_inicio.value}|${el.hora_fin.value}`));
+    const n = form.querySelectorAll('[name=dia]:checked').length;
+    btn.textContent = !edita && !el.fija.checked && n > 1 ? `Guardar ${n} turnos` : 'Guardar';
+  };
+  form.querySelectorAll('[data-h]').forEach((b) => { b.onclick = () => { [el.hora_inicio.value, el.hora_fin.value] = b.dataset.h.split('|'); pintar(); }; });
+  form.oninput = pintar; pintar();
+  $('[data-x]', dlg).onclick = () => dlg.close();
+  const listo = async () => { dlg.close(); await verAsignaciones(); refrescar(); };
+  if (edita) $('[data-b]', dlg).onclick = async () => {
+    if (!confirm('¿Quitar este turno?')) return;
+    try { await api('/api/asignaciones/' + valores.id, 'DELETE'); await listo(); } catch (x) { err.textContent = x.message; }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form), elegidos = fd.getAll('dia');
+    if (!elegidos.length) { err.textContent = 'Elegí al menos un día.'; return; }
+    const base = { agente_id: fd.get('agente_id'), puesto_id: fd.get('puesto_id'), hora_inicio: fd.get('hora_inicio'), hora_fin: fd.get('hora_fin'), notas: fd.get('notas') };
+    // Turno fijo: un solo registro con los días de la semana. Si no, un turno por cada día marcado.
+    const cuerpos = el.fija.checked ? [{ ...base, fecha: '', dias: elegidos.join('') }]
+      : elegidos.map((d) => ({ ...base, dias: '', fecha: isoDe(dias.find((x) => String(x.getDay()) === d)) }));
+    btn.disabled = true; err.textContent = '';
+    try {
+      for (const [i, c] of cuerpos.entries()) await api(edita && i === 0 ? '/api/asignaciones/' + valores.id : '/api/asignaciones', edita && i === 0 ? 'PUT' : 'POST', c);
+      localStorage.setItem('transito-ultimo-turno', JSON.stringify({ puesto_id: base.puesto_id, hora_inicio: base.hora_inicio, hora_fin: base.hora_fin }));
+      await listo();
+    } catch (x) { err.textContent = x.message; btn.disabled = false; }
+  };
+  dlg.showModal();
 }
 
 async function verAsignaciones() {
@@ -405,9 +581,9 @@ async function verAsignaciones() {
   const caja = $('#l-asignaciones');
   caja.innerHTML = nav + cuerpo;
   caja.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { semana = b.dataset.s === '0' ? lunesDe(new Date()) : sumarDias(semana, 7 * Number(b.dataset.s)); verAsignaciones(); }; });
-  caja.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => formAsignacion(asignaciones.find((x) => x.id === Number(b.dataset.a)), 'Editar asignación'); });
+  caja.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => formAsignacion(asignaciones.find((x) => x.id === Number(b.dataset.a))); });
   caja.querySelectorAll('[data-n]').forEach((b) => {
-    b.onclick = () => { const [agente_id, fecha, ds] = b.dataset.n.split('|'); formAsignacion({ agente_id, fecha, dias: ds }, 'Nueva asignación'); };
+    b.onclick = () => { const [agente_id, fecha, ds] = b.dataset.n.split('|'); formAsignacion({ agente_id, fecha }); };
   });
   $('#b-copiar').onclick = async () => {
     if (!confirm('Se copian a esta semana los turnos de un solo día de la semana anterior. Los fijos (↻) ya se repiten solos. ¿Continuar?')) return;
@@ -506,18 +682,13 @@ const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incident
   $('#f-hist').onchange = verHistorial;
   $('#b-puesto').onclick = () => abrirForm({ titulo: 'Nuevo puesto', campos: camposPuesto(false),
     guardar: async (v) => { await api('/api/puestos', 'POST', v); await verPuestos(); refrescar(); } });
-  $('#b-usuario').onclick = () => abrirForm({
-    titulo: 'Nuevo usuario',
-    campos: [
-      { n: 'email', l: 'Email (lo usa para ingresar)', t: 'email', req: true, attrs: 'autocomplete="off"' },
-      { n: 'password', l: 'Contraseña inicial', t: 'password', req: true, attrs: 'minlength="8" autocomplete="new-password"', ayuda: 'Mínimo 8 caracteres. Pasásela a la persona por un medio seguro.' },
-      ...CAMPOS_PERSONA,
-    ],
-    guardar: async (v) => { await api('/api/usuarios', 'POST', v); await verPersonal(); },
-  });
+  $('#b-usuario').onclick = nuevoUsuario;
+  $('#b-varios').onclick = cargarVarios;
   $('#b-asig').onclick = async () => {
     [puestos, usuarios] = await Promise.all([api('/api/puestos'), api('/api/usuarios')]);
-    formAsignacion({ fecha: hoyISO(), dias: String(new Date().getDay()) }, 'Nueva asignación');
+    semana = lunesDe(new Date());
+    await verAsignaciones();
+    formAsignacion({ fecha: hoyISO() });
   };
 
   await refrescar();

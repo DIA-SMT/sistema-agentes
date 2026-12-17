@@ -208,3 +208,36 @@ a.boton.pri { background: var(--azul2); color: #fff; }
 }
 @media (max-width: 700px) { .panel .barra .quien { display: none; } .panel .barra h1 { margin-right: auto; overflow: hidden; text-overflow: ellipsis; } }
 @media (max-width: 700px) { #b-push span { display: none; } }
+
+/* ---- formularios más simples: turnos, datos de ingreso, primeros pasos ---- */
+.encabezado .botones { display: flex; gap: 8px; flex-wrap: wrap; }
+button.enlace { border: 0; background: none; padding: 0; margin-top: 14px; color: var(--azul2); font-weight: 600; text-decoration: underline; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chips button { border-radius: 99px; padding: 6px 13px; font-weight: 500; }
+.chips button small { color: var(--gris); }
+.chips button.activo { background: var(--azul2); border-color: var(--azul2); color: #fff; }
+.chips button.activo small { color: #dbe9ff; }
+.dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.f-turno .dias label:has(input:checked) { background: #e8f1ff; border-color: var(--azul2); color: var(--azul3); font-weight: 600; }
+.f-turno .dias small { color: var(--gris); font-weight: 400; }
+.f-turno.fija .dias small { display: none; }
+label.tilde { display: flex; align-items: center; gap: 8px; color: var(--texto); font-weight: 500; font-size: 14px; cursor: pointer; }
+label.tilde input { width: auto; }
+.f-turno details { margin-top: 12px; }
+.f-turno summary { cursor: pointer; color: var(--azul2); font-weight: 600; font-size: 14px; }
+.f-turno details textarea { margin-top: 8px; }
+.credencial { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 10px 0 0; padding: 14px; background: var(--fondo); border: 1px solid var(--borde); border-radius: 10px; }
+.credencial dt { color: var(--gris); font-size: 13px; }
+.credencial dd { margin: 0; font-weight: 600; word-break: break-all; }
+.acceso code { font: 600 16px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .5px; background: #fff7d6; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
+.acceso .acciones { flex-wrap: wrap; }
+.pasos { padding: 6px 2px; }
+.pasos p { margin: 4px 0 10px; }
+.pasos ol { list-style: none; margin: 0; padding: 0; counter-reset: paso; }
+.pasos li { counter-increment: paso; display: flex; align-items: center; gap: 10px; padding: 10px; margin-bottom: 8px; background: #fff; border: 1px solid var(--borde); border-radius: 10px; }
+.pasos li::before { content: counter(paso); flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--azul2); color: #fff; }
+.pasos li.hecho::before { content: "✓"; background: var(--verde); }
+.pasos li div { flex: 1; min-width: 0; }
+.pasos li small { display: block; color: var(--gris); }
+.barra h1 i { font-style: normal; }
+@media (max-width: 700px) { .panel .barra h1 i { display: none; } }

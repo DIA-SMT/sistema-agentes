@@ -20,9 +20,10 @@
         <source media="(max-width: 700px)" srcset="/marca/smt-isotipo.png">
         <img src="/marca/smt-horizontal.png" alt="Ciudad San Miguel de Tucumán">
       </picture>
-      <h1>Dirección de Tránsito <span>· Panel de control</span></h1>
+      <h1><i>Dirección de </i>Tránsito <span>· Panel de control</span></h1>
       <div class="quien" id="quien"></div>
       <button class="chico" id="b-push" hidden></button>
+      <button class="chico" id="b-clave" onclick="abrirMiCuenta()" title="Cambiar mi contraseña" aria-label="Cambiar mi contraseña">🔑</button>
       <button class="chico" onclick="salir()">Salir</button>
     </header>
     <nav class="tabs" id="tabs" aria-label="Secciones del panel">
@@ -62,7 +63,7 @@
         <div class="envoltura" id="l-puestos"></div>
       </div></section>
       <section id="s-personal" hidden><div class="contenido">
-        <div class="encabezado"><h2>Personal</h2><button class="pri" id="b-usuario">Nuevo usuario</button></div>
+        <div class="encabezado"><h2>Personal</h2><span class="botones"><button id="b-varios">Cargar varios</button><button class="pri" id="b-usuario">Nuevo usuario</button></span></div>
         <div class="envoltura" id="l-personal"></div>
       </div></section>
       <section id="s-historial" hidden><div class="contenido">

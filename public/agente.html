@@ -40,11 +40,12 @@
       </div>
       <div id="otros"></div>
       <div id="mis-incidentes"></div>
+      <div id="mis-mensajes"></div>
     </div>
     <div id="v-agenda" hidden></div>
   </div>
 
-  <div class="fab"><button id="btn-incidente">Reportar incidente</button></div>
+  <div class="fab"><button id="btn-problema" class="problema" hidden>Tengo un problema</button><button id="btn-incidente">Reportar incidente</button></div>
 
   <dialog id="dlg-incidente">
     <form id="f-incidente">
@@ -60,6 +61,22 @@
       <div class="acciones">
         <button type="button" id="i-cancelar">Cancelar</button>
         <button class="pri" id="i-enviar">Enviar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-problema">
+    <form id="f-problema">
+      <h3>Tengo un problema</h3>
+      <p class="gris" style="margin:0 0 10px">Le llega a tu supervisor. Si es algo que pasa en la calle, usá «Reportar incidente».</p>
+      <div class="opciones" id="p-tipos" role="radiogroup" aria-label="Qué te pasa"></div>
+      <label for="p-texto" id="p-label">Contanos qué pasa (opcional)</label>
+      <textarea id="p-texto" rows="3" maxlength="1000"></textarea>
+      <div class="aviso info" id="p-info" hidden></div>
+      <p class="err" id="p-err"></p>
+      <div class="acciones">
+        <button type="button" id="p-cancelar">Cancelar</button>
+        <button class="pri" id="p-enviar">Enviar</button>
       </div>
     </form>
   </dialog>

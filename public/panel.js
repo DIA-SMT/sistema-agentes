@@ -13,7 +13,7 @@ let capasVer = { etiquetas: true, vacios: true, incidentes: true };
 try { Object.assign(capasVer, JSON.parse(localStorage.getItem('transito-capas'))); } catch {}
 const claveTurno = (t) => `${t.asignacion_id}|${t.fecha}`;
 let visibles = [];
-let previos = null, incPrevios = null, alertas = [], busqueda = '', audio = null;
+let previos = null, incPrevios = null, msjPrevios = null, alertas = [], busqueda = '', audio = null;
 const alertasVistas = new Set(); // para animar cada aviso solo la primera vez
 let sonido = localStorage.getItem('transito-sonido') !== 'no';
 
@@ -40,18 +40,23 @@ function detectarCambios() {
       const k = claveTurno(t), e = actuales.get(k), antes = previos.get(k);
       if (antes && antes !== e && ALERTAN.includes(e)) nuevas.push({ id: k + e, turno: k, color: ESTADOS[e][1], ts: estado.ahora, texto: `${t.agente.nombre}: ${ESTADOS[e][0].toLowerCase()}`, detalle: t.puesto.nombre });
     }
+    for (const t of estado.turnos) for (const m of t.mensajes || []) {
+      if (!msjPrevios.has(m.id) && m.estado === 'pendiente' && tipoMsj(m.tipo).urgente) nuevas.push({ id: 'msj' + m.id, msj: m.id, color: '#d97706', ts: m.ts, texto: `${t.agente.nombre}: ${m.etiqueta}`, detalle: t.puesto.nombre });
+    }
     for (const i of estado.incidentes) {
       if (!incPrevios.has(i.id)) nuevas.push({ id: 'inc' + i.id, inc: i.id, color: '#dc2626', ts: i.ts, texto: `Nuevo incidente: ${i.tipo}`, detalle: `Reportó ${i.agente}${i.cerca ? `, ${dondeInc(i)}` : ''}` });
     }
     if (nuevas.length) { alertas = [...nuevas, ...alertas].slice(0, 6); bip(); }
   }
   previos = actuales; incPrevios = incs;
+  msjPrevios = new Set(estado.turnos.flatMap((t) => (t.mensajes || []).map((m) => m.id)));
 }
 
 async function refrescar() {
   try { estado = await api('/api/panel/estado'); } catch { return; }
   const n = estado.incidentes.length;
   $('#n-inc').textContent = n; $('#n-inc').hidden = !n;
+  $('#n-msj').textContent = estado.mensajesPendientes; $('#n-msj').hidden = !estado.mensajesPendientes;
   detectarCambios();
   pintarVivo();
 }
@@ -65,7 +70,7 @@ function pintarAlertas() {
   alertas.forEach((a) => alertasVistas.add(a.id));
   $('#alertas').querySelectorAll('[data-cerrar]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); alertas = alertas.filter((a) => a.id !== b.dataset.cerrar); pintarAlertas(); }; });
   $('#alertas').querySelectorAll('[data-al]').forEach((d) => {
-    d.onclick = () => { const a = alertas.find((x) => x.id === d.dataset.al); if (a?.inc) { abrirIncidente(a.inc); return; } const t = a?.turno && estado.turnos.find((x) => claveTurno(x) === a.turno); if (t) abrirDetalle(t); };
+    d.onclick = () => { const a = alertas.find((x) => x.id === d.dataset.al); if (a?.inc) { abrirIncidente(a.inc); return; } if (a?.msj) { abrirMensaje(a.msj); return; } const t = a?.turno && estado.turnos.find((x) => claveTurno(x) === a.turno); if (t) abrirDetalle(t); };
   });
   const todos = $('#b-descartar'); if (todos) todos.onclick = () => { alertas = []; pintarAlertas(); };
 }
@@ -84,9 +89,11 @@ function pintarVivo() {
   const conTurno = estado.puestos.filter((x) => x.requeridos), cubiertos = conTurno.filter((x) => x.presentes >= x.requeridos).length;
   $('#leyenda').innerHTML = ORDEN.filter((e) => cuenta[e]).map((e) => `<button data-e="${e}" class="${filtro === e ? 'activo' : ''}"><i style="background:${ESTADOS[e][1]}"></i>${ESTADOS[e][0]} <b>${cuenta[e]}</b></button>`).join('')
     + (filtro ? '<button data-e="">Ver todos</button>' : '')
-    + (conTurno.length ? `<span>Puestos con turno ahora: <b>${cubiertos} de ${conTurno.length}</b> cubiertos</span>` : '');
+    + (conTurno.length ? `<span>Puestos con turno ahora: <b>${cubiertos} de ${conTurno.length}</b> cubiertos</span>` : '')
+    + `<span class="modo">Si se alejan del puesto: <b>${estado.ajustes?.alejamiento === 'cerrar' ? `se cierra el turno a los ${yo.cfg.margenAlejado} min` : 'solo se avisa'}</b>${yo.rol === 'admin' ? ' <button id="b-modo" class="enlace">Cambiar</button>' : ''}</span>`;
   $('#leyenda').hidden = !estado.turnos.length;
-  $('#leyenda').querySelectorAll('button').forEach((b) => { b.onclick = () => { filtro = b.dataset.e || null; agenteSel = null; pintarVivo(); }; });
+  const bm = $('#b-modo'); if (bm) bm.onclick = elegirModo;
+  $('#leyenda').querySelectorAll('button[data-e]').forEach((b) => { b.onclick = () => { filtro = b.dataset.e || null; agenteSel = null; pintarVivo(); }; });
   pintarFiltroAgente();
   $('#b-lista').textContent = sinLista ? `▶ Ver agentes (${estado.turnos.length})` : '◀ Ocultar lista';
 
@@ -102,10 +109,11 @@ function pintarVivo() {
     let detalle = '';
     if (t.estado === 'ausente') detalle = `Debía ingresar a las ${hora(t.inicio)}`;
     else if (t.estado === 'cerrado_auto') detalle = `Se alejó y no volvió: cerrado a las ${hora(t.cierre)}`;
-    else if (t.alejado) detalle = `Se alejó ${hace(t.alejado.desde, estado.ahora)}. Si no vuelve, se cierra a las ${hora(t.alejado.limite)}`;
+    else if (t.alejado) detalle = `Se alejó ${hace(t.alejado.desde, estado.ahora)}` + (t.alejado.limite ? `. Si no vuelve, se cierra a las ${hora(t.alejado.limite)}` : ` y todavía no volvió`);
     else if (t.estado === 'confirmacion_vencida') detalle = `Debía confirmar a las ${hora(t.proxima)}`;
     else if (t.estado === 'en_puesto') detalle = `Entró ${hora(t.entrada)}` + (t.proxima ? ` · confirma ${hora(t.proxima)}` : '');
     else if (t.estado === 'finalizado') detalle = `Entró ${hora(t.entrada)} · salió ${hora(t.salida)}`;
+    const pend = mensajePendiente(t);
     const ubic = t.pos ? `Última ubicación ${hace(t.pos.ts, estado.ahora)}, a ${metros(t.pos.dist)} del puesto` : 'Sin ubicación reportada';
     return `<button class="turno" style="--c:${ESTADOS[e][1]}" data-k="${claveTurno(t)}">
       <span class="fila"><b>${esc(t.agente.nombre)}</b>${chip(e)}</span>
@@ -114,6 +122,7 @@ function pintarVivo() {
       ${['programado', 'no_se_presento', 'finalizado'].includes(t.estado) ? '' : `<small>${ubic}</small>`}
       ${t.control?.datos === false && EN_CURSO.includes(t.estado) ? '<small style="color:#b45309">Avisó que no tiene datos: sus registros pueden llegar tarde</small>' : ''}
       ${t.intentosFuera ? `<small style="color:#b45309">${t.intentosFuera} intento(s) de fichar fuera del radio</small>` : ''}
+      ${pend ? `<small style="color:#b45309">✉ Avisó: ${esc(pend.etiqueta)}${pend.texto ? ` («${esc(pend.texto.slice(0, 60))}${pend.texto.length > 60 ? '…' : ''}»)` : ''}</small>` : ''}
     </button>`;
   }).join('') : estado.turnos.length ? '<div class="vacio">Ningún turno coincide con la búsqueda.</div>' : primerosPasos();
   $('#turnos').querySelectorAll('[data-ir]').forEach((b) => { b.onclick = () => $(`#tabs [data-t=${b.dataset.ir}]`).click(); });
@@ -151,7 +160,8 @@ function abrirDetalle(t) {
     ...t.confirmaciones.map((ts) => ({ ts, txt: 'Confirmó presencia' + tarde('confirmacion', ts), cls: 'ok' })),
     ...(t.alejamientos || []).flatMap((a) => [{ ts: a.desde, txt: `Se alejó del puesto (hasta ${metros(a.distancia)})`, cls: 'mal' },
       ...(a.hasta ? [{ ts: a.hasta, txt: FIN_ALEJ[a.resultado] || 'Volvió', cls: a.resultado === 'volvio' ? 'ok' : 'mal' }] : [])]),
-    ...(t.alejado ? [{ ts: t.alejado.limite, txt: 'Si no vuelve antes, se cierra el turno', cls: 'plan' }] : []),
+    ...(t.alejado?.limite ? [{ ts: t.alejado.limite, txt: 'Si no vuelve antes, se cierra el turno', cls: 'plan' }] : []),
+    ...(t.mensajes || []).map((m) => ({ ts: m.ts, txt: `Mandó un mensaje: ${m.etiqueta}${m.texto ? ` («${m.texto}»)` : ''}${m.respuesta ? `. Respuesta: ${m.respuesta}` : m.estado === 'resuelto' ? ' (resuelto)' : ''}`, cls: m.estado === 'resuelto' ? 'plan' : 'msj' })),
     ...(t.reapertura ? [{ ts: t.reapertura, txt: t.notaReapertura || 'Turno reabierto', cls: 'ok' }] : []),
     ...(t.intentos || []).map((i) => ({ ts: i.ts, txt: `Intentó fichar ${i.tipo === 'entrada' ? 'la entrada' : 'la confirmación'} a ${metros(i.distancia)} del puesto (rechazado)`, cls: 'mal' })),
     ...(t.proxima && !t.salida && e !== 'cerrado_auto' ? [{ ts: t.proxima, txt: t.proxima < ahora ? 'Debía confirmar presencia y no lo hizo' : 'Próxima confirmación', cls: t.proxima < ahora ? 'mal' : 'plan' }] : []),
@@ -170,7 +180,7 @@ function abrirDetalle(t) {
     ${t.control ? `<p class="gris" style="margin:0 0 4px">Al empezar dijo: ${t.control.datos ? 'con datos móviles' : '<b>sin datos móviles</b>'}, ${t.control.bateria ? 'batería suficiente' : '<b>poca batería</b>'}${t.control.nivel != null ? ` (${t.control.nivel}%)` : ''}${t.control.avisos ? '' : ', avisos sin activar'}.</p>` : ''}
     ${t.notas ? `<p class="gris" style="margin:0">Indicaciones: ${esc(t.notas)}</p>` : ''}
     <ol class="linea">${hechos.map((h) => `<li class="${h.cls}"><span>${h.ts ? hora(h.ts) : '—'}</span>${esc(h.txt)}</li>`).join('')}</ol>
-    <div class="acciones">${e === 'cerrado_auto' && ahora < t.fin ? '<button data-reabrir>Reabrir el turno</button>' : ''}<button data-mapa>Ver en el mapa</button><button class="pri" data-x>Cerrar</button></div>
+    <div class="acciones" style="flex-wrap:wrap">${e === 'cerrado_auto' && ahora < t.fin ? '<button data-reabrir>Reabrir el turno</button>' : ''}${(t.mensajes || []).some((m) => m.estado === 'pendiente') ? '<button data-msj>Responder el mensaje</button>' : ''}<button data-mapa>Ver en el mapa</button><button class="pri" data-x>Cerrar</button></div>
   </div>`;
   $('[data-x]', dlg).onclick = () => dlg.close();
   $('[data-mapa]', dlg).onclick = () => {
@@ -178,6 +188,8 @@ function abrirDetalle(t) {
     elegirAgente(t.agente.id);
     $('#mapa').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
+  const bmsj = $('[data-msj]', dlg);
+  if (bmsj) bmsj.onclick = () => abrirMensaje(mensajePendiente(t).id);
   const br = $('[data-reabrir]', dlg);
   if (br) br.onclick = async () => {
     br.disabled = true;
@@ -367,12 +379,93 @@ async function abrirIncidente(id) {
   }
 }
 
-// Los avisos del celular abren el panel en #incidente-123.
+// Los avisos del celular abren el panel en #incidente-123 o #mensaje-45.
 function irA(hash) {
-  const m = /^#incidente-(\d+)$/.exec(hash || '');
+  const m = /^#(incidente|mensaje)-(\d+)$/.exec(hash || '');
   if (!m) return;
   history.replaceState(null, '', location.pathname);
-  abrirIncidente(Number(m[1]));
+  if (m[1] === 'incidente') abrirIncidente(Number(m[2])); else abrirMensaje(Number(m[2]));
+}
+
+// ---------- mensajes de los agentes ----------
+const COLOR_MSJ = { retiro: '#dc2626', app: '#d97706', datos: '#d97706', puesto: '#0066ff', sugerencia: '#64748b' };
+const tipoMsj = (id) => yo.tiposMensaje?.find((x) => x.id === id) || { id, el: id, urgente: false };
+const AVISOS_TXT = { activo: 'avisos activos', inactivo: 'avisos sin activar', bloqueado: 'avisos bloqueados', instalar: 'avisos: falta instalar la app', nodisp: 'sin avisos' };
+const mayuscula = (x) => x.charAt(0).toUpperCase() + x.slice(1);
+const textoEquipo = (e) => [e.celular, e.navegador, e.bateria != null ? `batería ${e.bateria}%${e.cargando ? ' (cargando)' : ''}` : null, e.senal,
+  e.instalada ? 'app instalada' : 'desde el navegador', AVISOS_TXT[e.avisos] || e.avisos, e.gps ? `GPS: ${e.gps}` : null].filter(Boolean).join(' · ');
+let msjMarcado = null, quitarMarca = null;
+// El mensaje sin resolver que más importa de un turno: primero los urgentes, después el más nuevo.
+const mensajePendiente = (t) => (t.mensajes || []).filter((m) => m.estado === 'pendiente')
+  .sort((a, b) => tipoMsj(b.tipo).urgente - tipoMsj(a.tipo).urgente || b.ts - a.ts)[0];
+
+let pedidoMensajes = 0;
+async function verMensajes() {
+  const n = ++pedidoMensajes;
+  let lista;
+  try { lista = await api('/api/mensajes?estado=' + $('#f-msj').value); } catch (e) { if (n === pedidoMensajes) $('#l-mensajes').innerHTML = `<div class="vacio">${esc(e.message)}</div>`; return []; }
+  if (n !== pedidoMensajes) return lista; // llegó tarde: ya se pidió otra lista
+  $('#l-mensajes').innerHTML = lista.length ? lista.map((m) => {
+    const tp = tipoMsj(m.tipo), tel = String(m.telefono || '').replace(/[^\d+]/g, ''), hecho = m.estado === 'resuelto';
+    return `<div class="mensaje${hecho ? ' hecho' : ''}${msjMarcado === m.id ? ' marcado' : ''}" id="msj-${m.id}" style="--c:${COLOR_MSJ[m.tipo] || '#64748b'}">
+      <div class="encabezado" style="margin:0"><b>${esc(mayuscula(tp.el))}</b><span class="chip" style="--c:${hecho ? '#15803d' : '#d97706'}">${hecho ? 'Resuelto' : 'Pendiente'}</span></div>
+      <div class="gris">${esc(m.agente)} (Leg. ${esc(m.legajo)})${tel ? ` · <a href="tel:${esc(tel)}">Llamar</a>` : ''} · ${fechaCorta(m.ts)} ${hora(m.ts)}${m.recibido && m.recibido - m.ts > 180000 ? ` · llegó a las ${hora(m.recibido)}, estaba sin conexión` : ''}</div>
+      ${m.puesto ? `<div class="gris">Turno: ${esc(m.puesto)}, de ${m.hora_inicio} a ${m.hora_fin}</div>` : ''}
+      ${m.texto ? `<p style="margin:6px 0">${esc(m.texto)}</p>` : ''}
+      ${m.equipo ? `<div class="equipo">📱 ${esc(textoEquipo(m.equipo))}</div>` : ''}
+      ${m.respuesta ? `<div class="respuesta"><b>${esc(m.respondio || 'Respuesta')}</b>${m.respondido ? ` · ${fechaCorta(m.respondido)} ${hora(m.respondido)}` : ''}: ${esc(m.respuesta)}</div>` : ''}
+      <div class="acciones"><button class="chico" data-resp>${m.respuesta ? 'Responder de nuevo' : 'Responder'}</button><button class="chico${hecho ? '' : ' pri'}" data-res>${hecho ? 'Volver a pendiente' : 'Marcar resuelto'}</button></div>
+    </div>`;
+  }).join('') : `<div class="vacio">${$('#f-msj').value === 'todos' ? 'Todavía no llegó ningún mensaje.' : 'No hay mensajes pendientes.'}</div>`;
+  $('#l-mensajes').querySelectorAll('.mensaje').forEach((d) => {
+    const m = lista.find((x) => x.id === Number(d.id.slice(4)));
+    $('[data-resp]', d).onclick = () => responderMensaje(m);
+    $('[data-res]', d).onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { await api('/api/mensajes/' + m.id, 'PUT', { resuelto: m.estado !== 'resuelto' }); } catch (x) { alert(x.message); }
+      await verMensajes(); refrescar();
+    };
+  });
+  return lista;
+}
+
+function responderMensaje(m) {
+  abrirForm({
+    titulo: `Responder a ${m.agente}`,
+    campos: [
+      { n: 'respuesta', l: 'Respuesta', t: 'textarea', ayuda: 'Le llega como aviso al celular y la ve en la app, en «Mis mensajes».' },
+      { n: 'resuelto', l: 'Después de responder', t: 'select', ops: [['1', 'Dar por resuelto'], ['0', 'Dejarlo pendiente']] },
+    ],
+    valores: { resuelto: '1' },
+    guardar: async (v) => {
+      if (!String(v.respuesta || '').trim()) throw new Error('Escribí la respuesta.');
+      await api('/api/mensajes/' + m.id, 'PUT', v); await verMensajes(); refrescar();
+    },
+  });
+}
+
+// Desde un aviso o una alerta: abre la solapa y resalta el mensaje.
+async function abrirMensaje(id) {
+  if ($('#dlg').open) $('#dlg').close();
+  msjMarcado = id;
+  const tab = $('#tabs [data-t=mensajes]');
+  if (!tab.classList.contains('activo')) tab.click(); // la solapa también carga la lista
+  let lista = await verMensajes();
+  if (!lista.some((x) => x.id === id) && $('#f-msj').value !== 'todos') { $('#f-msj').value = 'todos'; await verMensajes(); }
+  $('#msj-' + id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  clearTimeout(quitarMarca);
+  quitarMarca = setTimeout(() => { msjMarcado = null; $('.mensaje.marcado')?.classList.remove('marcado'); }, 6000);
+}
+
+// Qué hace el sistema si un agente se aleja: solo avisar (piloto) o cerrar el turno.
+function elegirModo() {
+  abrirForm({
+    titulo: 'Si un agente se aleja del puesto',
+    campos: [{ n: 'alejamiento', l: 'Qué hace el sistema', t: 'select', ops: [['avisar', 'Solo avisar (recomendado para el piloto)'], ['cerrar', `Cerrar el turno si no vuelve en ${yo.cfg.margenAlejado} minutos`]],
+      ayuda: 'En los dos casos les llega un aviso al agente y a quienes supervisan. Si se cierra el turno, se puede reabrir desde el detalle.' }],
+    valores: { alejamiento: estado?.ajustes?.alejamiento || 'avisar' },
+    guardar: async (v) => { await api('/api/ajustes', 'PUT', v); await refrescar(); },
+  });
 }
 
 async function verIncidentes() {
@@ -930,7 +1023,7 @@ async function pintarPush() {
 }
 
 // ---------- arranque ----------
-const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incidentes: verIncidentes, asignaciones: verAsignaciones, sugerencias: verSugerencias, puestos: verPuestos, personal: verPersonal, historial: verHistorial, asistente: verAsistente };
+const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incidentes: verIncidentes, mensajes: verMensajes, asignaciones: verAsignaciones, sugerencias: verSugerencias, puestos: verPuestos, personal: verPersonal, historial: verHistorial, asistente: verAsistente };
 
 (async () => {
   yo = await api('/api/yo');
@@ -968,6 +1061,7 @@ const VISTAS = { vivo: () => { pintarVivo(); mapa?.invalidateSize(); }, incident
   $('#buscar').oninput = (e) => { busqueda = e.target.value; pintarVivo(); };
   $('#b-sonido').onclick = () => { sonido = !sonido; localStorage.setItem('transito-sonido', sonido ? 'si' : 'no'); pintarVivo(); bip(); };
   $('#f-inc').onchange = verIncidentes;
+  $('#f-msj').onchange = verMensajes;
   $('#f-hist').value = hoyISO();
   $('#f-hist').onchange = verHistorial;
   $('#b-puesto').onclick = () => abrirForm({ titulo: 'Nuevo puesto', campos: camposPuesto(false),

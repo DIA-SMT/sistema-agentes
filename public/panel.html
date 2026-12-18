@@ -30,6 +30,7 @@
     <nav class="tabs" id="tabs" aria-label="Secciones del panel">
       <button data-t="vivo" class="activo" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/></svg><span>En vivo</span></button>
       <button data-t="incidentes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 2.5 20h19L12 3.5z"/><path d="M12 10v4.5M12 17.2v.1"/></svg><span>Incidentes</span><b class="cuenta" id="n-inc" hidden></b></button>
+      <button data-t="mensajes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 6.5 8.5 7 8.5-7"/></svg><span>Mensajes</span><b class="cuenta" id="n-msj" hidden></b></button>
       <button data-t="asignaciones"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Asignaciones</span></button>
       <button data-t="sugerencias"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21.5h4"/><path d="M12 2.5a6.5 6.5 0 0 0-4 11.6c.7.6 1 1.2 1 2v.4h6v-.4c0-.8.3-1.4 1-2a6.5 6.5 0 0 0-4-11.6z"/></svg><span>Sugerencias</span></button>
       <button data-t="puestos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.5s7-6.3 7-11.5a7 7 0 1 0-14 0c0 5.2 7 11.5 7 11.5z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Puestos</span></button>
@@ -69,6 +70,13 @@
           <div class="controles"><select id="f-inc"><option value="pendientes">Pendientes</option><option value="todos">Todos</option></select></div>
         </div>
         <div id="l-incidentes"></div>
+      </div></section>
+      <section id="s-mensajes" hidden><div class="contenido">
+        <div class="encabezado"><h2>Mensajes de agentes</h2>
+          <div class="controles"><select id="f-msj"><option value="pendientes">Pendientes</option><option value="todos">Todos</option></select></div>
+        </div>
+        <p class="gris" style="margin:-6px 0 14px">Lo que los agentes mandan desde «Tengo un problema»: fallas de la app o el GPS, falta de datos o batería, si no pueden llegar, puestos mal cargados y sugerencias. La respuesta les llega al celular.</p>
+        <div id="l-mensajes"></div>
       </div></section>
       <section id="s-asignaciones" hidden><div class="contenido">
         <div class="encabezado"><h2>Asignaciones de puestos</h2><button class="pri" id="b-asig">Nueva asignación</button></div>

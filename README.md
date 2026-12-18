@@ -26,7 +26,7 @@ Variables en `.env.local` (no se sube al repositorio):
 | `OPENROUTER_API_KEY` | Activa el asistente con IA y las sugerencias de turnos. Sin ella, esas solapas avisan que no está configurado. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Par de claves para las notificaciones push. Se genera una sola vez con `npx web-push generate-vapid-keys`. Si se cambia, todos tienen que volver a activar los avisos. |
 | `VAPID_SUBJECT` | Dirección `https://` del sitio publicado (la piden los servicios de push). |
-| `AVISOS_PUSH` | `1` solo en el servidor publicado: es el que manda los avisos automáticos y cierra los turnos de quienes se alejan y no vuelven. En desarrollo se deja sin definir para no duplicarlos. |
+| `AVISOS_PUSH` | `1` solo en el servidor publicado: es el que manda los avisos automáticos y, si está elegido, cierra los turnos de quienes se alejan y no vuelven. En desarrollo se deja sin definir para no duplicarlos. |
 | `OPENROUTER_MODEL` | Opcional. Modelo a usar; por defecto `anthropic/claude-sonnet-5.5`. |
 
 En el servidor publicado estas variables van en su archivo de entorno y hay que reiniciar el servicio para que las tome.
@@ -46,8 +46,8 @@ Se ingresa con **email y contraseña**. Las cuentas viven en **Supabase Auth**; 
 
 ## Quién ve qué
 
-- **Agente** (`/agente.html`, pensado para el celular): su puesto del día, checklist antes de empezar, fichar entrada, confirmar presencia cada hora, fichar salida, su agenda y reportar incidentes con foto y ubicación. Funciona sin conexión.
-- **Supervisor / Administrador** (`/panel.html`): mapa en vivo, estado de cada turno, incidentes con el punto en el mapa, sugerencias de refuerzos con IA, y altas de puestos, asignaciones (fijas por día de semana o puntuales por fecha) y personal. Solo el administrador gestiona supervisores.
+- **Agente** (`/agente.html`, pensado para el celular): su puesto del día, checklist antes de empezar, fichar entrada, confirmar presencia cada hora, fichar salida, su agenda, reportar incidentes con foto y ubicación, y avisarle a su supervisor si tiene un problema («Tengo un problema»). Funciona sin conexión.
+- **Supervisor / Administrador** (`/panel.html`): mapa en vivo, estado de cada turno, incidentes con el punto en el mapa, mensajes de los agentes, sugerencias de refuerzos con IA, y altas de puestos, asignaciones (fijas por día de semana o puntuales por fecha) y personal. Solo el administrador gestiona supervisores.
 
 ## Reglas de fichaje
 
@@ -56,9 +56,23 @@ entrada habilitada 15 min antes, radio propio de cada puesto. El cálculo del es
 `public/reglas.js` y lo comparten el servidor y el celular.
 
 **Alejarse del puesto.** Con un turno en curso, si la posición queda a más de `radio + margenFuera` (50 m) durante
-`confirmarAlejado` (20 s), se avisa al agente y a quienes supervisan. Si no vuelve en `margenAlejado` (10 min), el turno
-se da por terminado. Quien supervisa lo puede reabrir desde el detalle del turno, y se reabre solo si después llega una
-posición que muestra que había vuelto a tiempo sin señal. Queda todo en el historial.
+`confirmarAlejado` (20 s), se avisa al agente y a quienes supervisan. Lo que pasa después lo elige el administrador desde
+En vivo (abajo del mapa, «Cambiar»), y queda guardado en la tabla `ajustes`:
+
+- **Solo avisar** (lo que viene elegido, pensado para el piloto): el turno sigue. Si a los `margenAlejado` (10 min) no volvió,
+  se repite el aviso a los dos.
+- **Cerrar el turno**: si no vuelve en `margenAlejado` minutos, el turno se da por terminado. Quien supervisa lo puede reabrir
+  desde el detalle del turno, y se reabre solo si después llega una posición que muestra que había vuelto a tiempo sin señal.
+
+Queda todo en el historial.
+
+## Mensajes de los agentes
+
+Desde «Tengo un problema» el agente avisa que no le anda la app o el GPS, que se quedó sin datos o batería, que no puede llegar
+o se tiene que retirar, que el puesto está mal cargado, o deja una sugerencia. Los tres primeros, si son por un turno que no
+terminó, les llegan al momento a quienes supervisan. Los problemas técnicos llevan datos del celular (sistema, navegador,
+batería, señal, GPS) para entenderlos sin preguntar. Se ven y se responden en la solapa Mensajes, y la respuesta le llega al
+agente como aviso. Sin señal, el mensaje espera en la cola como el resto.
 
 ## Sin conexión
 

@@ -70,6 +70,30 @@ const texto = (v, max = 200) => (v == null ? '' : String(v).trim().slice(0, max)
 const entero = (v) => { const n = Number(v); return Number.isInteger(n) ? n : 0; };
 const inactivo = (v) => v === false || v === 0 || v === '0';
 
+// ---------- ajustes que el administrador cambia desde el panel ----------
+// alejamiento: 'avisar' (para el piloto: se avisa, pero el turno sigue) o 'cerrar' (si no vuelve a tiempo, se da por terminado).
+const AJUSTES = { alejamiento: 'avisar' };
+const cierraAlejado = () => AJUSTES.alejamiento === 'cerrar';
+const cfgPublica = () => ({ ...CFG, cierraAlejado: cierraAlejado() });
+
+async function leerAjustes() {
+  try { for (const f of await q('SELECT clave, valor FROM ajustes')) if (f.clave in AJUSTES) AJUSTES[f.clave] = f.valor; }
+  catch (e) { console.error('Ajustes:', e.message); }
+}
+
+async function guardarAjustes({ body }) {
+  if (!['avisar', 'cerrar'].includes(body.alejamiento)) throw mal('Opción inválida.');
+  if (body.alejamiento === 'cerrar' && !cierraAlejado()) {
+    // A quien ya estaba afuera, los minutos para volver se le cuentan desde ahora y se le avisa.
+    const ahora = Date.now();
+    const afuera = await q('UPDATE alejamientos SET avisado = ? WHERE hasta IS NULL AND avisado IS NOT NULL RETURNING agente_id', [ahora]);
+    for (const a of afuera) push.enviarAUsuario(a.agente_id, { titulo: 'Volvé a tu puesto', cuerpo: `Tenés hasta las ${horaLocal(ahora + CFG.margenAlejado * MIN)}. Si no volvés, se da por terminado tu turno.`, tag: 'turno', url: '/agente.html' }).catch(() => {});
+  }
+  await q('INSERT INTO ajustes (clave, valor) VALUES (?, ?) ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor', ['alejamiento', body.alejamiento]);
+  AJUSTES.alejamiento = body.alejamiento;
+  return { ...AJUSTES };
+}
+
 // ---------- turnos ----------
 const SQL_TURNOS = `
   SELECT a.id, a.agente_id, a.puesto_id, a.hora_inicio, a.hora_fin, a.fecha AS fecha_puntual, a.dias, a.notas,
@@ -115,7 +139,7 @@ function armarTurno(row, fecha, ahora, todosFichajes, todosAlejamientos = []) {
     agente: { id: row.agente_id, nombre: row.agente, legajo: row.legajo, telefono: row.telefono },
     puesto: { id: row.puesto_id, nombre: row.puesto, direccion: row.direccion, lat: row.lat, lng: row.lng, radio: row.radio, tipo: row.tipo },
     notaReapertura: reapertura?.nota || null,
-    alejado: abierto && EN_CURSO.includes(r.estado) ? { id: abierto.id, desde: abierto.desde, limite: limiteAlejado(abierto), distancia: abierto.distancia } : null,
+    alejado: abierto && EN_CURSO.includes(r.estado) ? { id: abierto.id, desde: abierto.desde, avisado: abierto.avisado, limite: cierraAlejado() ? limiteAlejado(abierto) : null, distancia: abierto.distancia } : null,
     alejamientos: alejamientos.map((a) => ({ desde: a.desde, hasta: a.hasta, resultado: a.resultado, distancia: a.distancia })),
     control,
     sinConexion: fichajes.filter((f) => f.recibido && f.recibido - f.ts > DEMORA).map((f) => ({ tipo: f.tipo, ts: f.ts, recibido: f.recibido })),
@@ -270,6 +294,11 @@ async function avisarMandos(aviso) {
 // Qué hay que avisar por un turno en este momento: [clave única, aviso al agente, aviso a quienes supervisan].
 function avisosDeTurno(t, ahora) {
   const base = `${t.asignacion_id}|${t.fecha}`, quien = t.agente.nombre, lugar = t.puesto.nombre;
+  if (t.alejado && !t.alejado.limite) { // solo se avisa: un recordatorio si sigue afuera
+    const pasaron = Math.floor((ahora - t.alejado.avisado) / MIN);
+    return pasaron >= CFG.margenAlejado ? [`alejado|${t.alejado.id}|sigue`, { titulo: 'Seguís lejos de tu puesto', cuerpo: `Volvé a ${lugar}. Hace ${pasaron} minutos que te alejaste.` },
+      { titulo: `${quien}: sigue fuera del puesto`, cuerpo: `${lugar}. Se alejó hace ${pasaron} minutos y todavía no volvió.` }] : null;
+  }
   if (t.alejado) {
     const faltan = Math.ceil((t.alejado.limite - ahora) / MIN);
     return faltan > 0 && faltan <= CFG.margenAlejado / 2
@@ -307,7 +336,7 @@ async function revisarAvisos() {
       await push.enviarA(suyos, { ...alAgente, tag: 'turno', url: '/agente.html' });
       if (alMando) await push.enviarA(mandos, { ...alMando, tag: clave, url: '/panel.html' });
     }
-  } catch (e) { console.error('Avisos push:', e.message); } finally { revisando = false; }
+  } catch (e) { console.error('Avisos push:', e.message || e.code || String(e)); } finally { revisando = false; }
 }
 
 async function suscribirPush({ body, yo }) {
@@ -341,7 +370,7 @@ function contextoAgente(agenteId) {
 async function seguirPerimetro(ctx, t, p, ts) {
   const suyos = (await ctx.dia(t.fecha)).alejamientos.filter((x) => x.asignacion_id === t.asignacion_id);
   const a = suyos.find((x) => !x.hasta);
-  if (a?.avisado && ts > limiteAlejado(a)) { await cerrarPorAlejarse(t, a); ctx.olvidar(); return; }
+  if (a?.avisado && cierraAlejado() && ts > limiteAlejado(a)) { await cerrarPorAlejarse(t, a); ctx.olvidar(); return; }
 
   const dist = distancia(p.lat, p.lng, t.puesto.lat, t.puesto.lng);
   const lectura = Reglas.lecturaPerimetro(dist, p.precision, t.puesto.radio, CFG);
@@ -377,10 +406,10 @@ async function seguirPerimetro(ctx, t, p, ts) {
 
 const enMetros = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${m} m`);
 function avisarAlejado(t, a, dist) {
-  const tope = horaLocal(limiteAlejado(a));
+  const tope = horaLocal(limiteAlejado(a)), cierra = cierraAlejado();
   Promise.all([
-    push.enviarAUsuario(t.agente.id, { titulo: 'Te alejaste de tu puesto', cuerpo: `Estás a ${enMetros(dist)} de ${t.puesto.nombre}. Volvé antes de las ${tope} o se da por terminado tu turno.`, tag: 'turno', url: '/agente.html' }),
-    avisarMandos({ titulo: `${t.agente.nombre}: se alejó del puesto`, cuerpo: `Está a ${enMetros(dist)} de ${t.puesto.nombre}. Si no vuelve antes de las ${tope}, el turno se cierra.`, tag: `alejado|${a.id}`, url: '/panel.html' }),
+    push.enviarAUsuario(t.agente.id, { titulo: 'Te alejaste de tu puesto', cuerpo: `Estás a ${enMetros(dist)} de ${t.puesto.nombre}. ${cierra ? `Volvé antes de las ${tope} o se da por terminado tu turno.` : 'Volvé a tu puesto.'}`, tag: 'turno', url: '/agente.html' }),
+    avisarMandos({ titulo: `${t.agente.nombre}: se alejó del puesto`, cuerpo: `Está a ${enMetros(dist)} de ${t.puesto.nombre}.${cierra ? ` Si no vuelve antes de las ${tope}, el turno se cierra.` : ''}`, tag: `alejado|${a.id}`, url: '/panel.html' }),
   ]).catch((e) => console.error('Aviso de alejamiento:', e.message));
 }
 
@@ -412,6 +441,17 @@ async function reabrirPorVolver(t, a, ts) {
 // Corre cada medio minuto: cierra los turnos de quienes no volvieron aunque ya no manden su posición.
 async function revisarPerimetros() {
   const ahora = Date.now();
+  if (!cierraAlejado()) {
+    // Solo se avisa: el alejamiento queda abierto hasta que vuelva o hasta que termine el turno.
+    for (const a of await q('SELECT * FROM alejamientos WHERE hasta IS NULL AND ultimo < ?', [ahora - 30 * MIN])) {
+      const t = (await turnosDeFecha(a.fecha, ahora, a.agente_id)).find((x) => x.asignacion_id === a.asignacion_id);
+      if (!a.avisado) await q("UPDATE alejamientos SET hasta = ultimo, resultado = 'descartado' WHERE id = ? AND hasta IS NULL", [a.id]);
+      else if (!t || !EN_CURSO.includes(t.estado) || ahora > t.fin) {
+        await q("UPDATE alejamientos SET hasta = ?, resultado = 'fin_turno' WHERE id = ? AND hasta IS NULL", [t ? Math.max(a.ultimo, Math.min(t.salida || t.fin, ahora)) : a.ultimo, a.id]);
+      }
+    }
+    return;
+  }
   for (const a of await q('SELECT * FROM alejamientos WHERE hasta IS NULL AND (avisado < ? OR ultimo < ?)', [ahora - CFG.margenAlejado * MIN, ahora - 30 * MIN])) {
     const t = (await turnosDeFecha(a.fecha, a.avisado ? limiteAlejado(a) : a.ultimo, a.agente_id)).find((x) => x.asignacion_id === a.asignacion_id);
     if (a.avisado && t && EN_CURSO.includes(t.estado)) await cerrarPorAlejarse(t, a);
@@ -516,6 +556,8 @@ async function sincronizar({ body, yo }) {
         await registrarFichaje(ctx, yo, datos, ts, { uid: r.uid, recibido });
       } else if (r.tipo === 'incidente') {
         r.id = (await registrarIncidente(yo, datos, ts, { uid: r.uid, recibido })).id;
+      } else if (r.tipo === 'mensaje') {
+        r.id = (await registrarMensaje(yo, datos, ts, { uid: r.uid, recibido })).id;
       } else throw mal('Registro inválido.');
       r.ok = true;
     } catch (e) {
@@ -531,7 +573,7 @@ async function sincronizar({ body, yo }) {
 async function turnosAgente(yo, conProximos) {
   const ahora = Date.now();
   const [turnos, ...despues] = await Promise.all([turnosVigentes(ahora, yo.id), ...(conProximos ? [1, 2].map((n) => turnosDeFecha(fechaLocal(ahora + n * DIA), ahora, yo.id)) : [])]);
-  return { ahora, turnos, ...(conProximos ? { despues: despues.flat() } : {}) };
+  return { ahora, turnos, cierraAlejado: cierraAlejado(), ...(conProximos ? { despues: despues.flat() } : {}) };
 }
 
 // Los usan las apps que quedaron abiertas con una versión anterior.
@@ -612,25 +654,105 @@ async function actualizarIncidente({ body, yo, params }) {
   return { ok: true };
 }
 
+// ---------- mensajes de los agentes: problemas con la app, el turno o el puesto ----------
+// [cómo lo lee el agente, cómo lo lee quien supervisa]
+const TIPOS_MENSAJE = {
+  app: ['No me anda la app o el GPS', 'no le anda la app o el GPS'],
+  datos: ['Me quedé sin datos o sin batería', 'se quedó sin datos o sin batería'],
+  retiro: ['No puedo llegar o me tengo que retirar', 'no puede llegar o se tiene que retirar'],
+  puesto: ['El puesto está mal (lugar u horario)', 'avisa que el puesto está mal'],
+  sugerencia: ['Sugerencia o comentario sobre la app', 'sugerencia sobre la app'],
+};
+const MENSAJE_URGENTE = ['app', 'datos', 'retiro']; // si es por un turno que no terminó, se avisa al momento
+const MENSAJE_CON_TEXTO = ['puesto', 'sugerencia']; // sin una explicación no se entienden
+const MENSAJE_CON_EQUIPO = ['app', 'datos'];        // se agregan datos del celular para entender el problema
+const MENSAJE_SIN_TURNO = ['sugerencia'];          // no tiene que ver con el turno de ese momento
+const TIPOS_MENSAJE_APP = Object.entries(TIPOS_MENSAJE).map(([id, [paraAgente, paraMando]]) => ({
+  id, yo: paraAgente, el: paraMando, urgente: MENSAJE_URGENTE.includes(id), conTexto: MENSAJE_CON_TEXTO.includes(id), conEquipo: MENSAJE_CON_EQUIPO.includes(id), conTurno: !MENSAJE_SIN_TURNO.includes(id),
+}));
+
+// Datos del celular que manda la app junto con un problema técnico: solo textos cortos y números.
+function leerEquipo(e) {
+  if (!e || typeof e !== 'object') return null;
+  const txt = (v) => (v == null ? null : texto(v, 40) || null);
+  const nivel = e.bateria == null ? NaN : Number(e.bateria);
+  return JSON.stringify({
+    celular: txt(e.celular), navegador: txt(e.navegador), senal: txt(e.senal), avisos: txt(e.avisos), gps: txt(e.gps),
+    bateria: Number.isFinite(nivel) ? Math.min(100, Math.max(0, Math.round(nivel))) : null,
+    cargando: e.cargando == null ? null : !!e.cargando, instalada: !!e.instalada,
+  });
+}
+
+async function registrarMensaje(yo, datos, ts, { uid = null, recibido = null } = {}) {
+  const tipo = String(datos.tipo || '');
+  if (!TIPOS_MENSAJE[tipo]) throw mal('Elegí qué te pasa.');
+  const txt = texto(datos.texto, 1000);
+  if (MENSAJE_CON_TEXTO.includes(tipo) && !txt) throw mal('Contanos qué pasa.');
+  if (uid) { const ya = await q1('SELECT id FROM mensajes WHERE uid = ?', [uid]); if (ya) return ya; }
+  // El celular dice por qué turno escribe: se acepta solo si es un turno de quien escribe.
+  const asig = MENSAJE_SIN_TURNO.includes(tipo) ? 0 : entero(datos.asignacion_id);
+  const t = asig && esFecha(datos.fecha) ? (await turnosDeFecha(datos.fecha, ts, yo.id)).find((x) => x.asignacion_id === asig) : null;
+  const r = await q1(`INSERT INTO mensajes (uid, agente_id, asignacion_id, fecha, ts, recibido, tipo, texto, equipo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (uid) DO NOTHING RETURNING id`,
+    [uid, yo.id, t?.asignacion_id ?? null, t?.fecha ?? fechaLocal(ts), ts, recibido, tipo, txt || null, MENSAJE_CON_EQUIPO.includes(tipo) ? leerEquipo(datos.equipo) : null]);
+  if (!r) return q1('SELECT id FROM mensajes WHERE uid = ?', [uid]);
+  if (t && MENSAJE_URGENTE.includes(tipo) && Date.now() <= t.fin) {
+    const tarde = recibido && recibido - ts > DEMORA ? ` Lo mandó a las ${horaLocal(ts)}, sin conexión.` : '';
+    avisarMandos({ titulo: `${yo.nombre}: ${TIPOS_MENSAJE[tipo][1]}`, cuerpo: `${t.puesto.nombre}, de ${t.hora_inicio} a ${t.hora_fin}.${txt ? ` «${txt.slice(0, 140)}»` : ''}${tarde} Tocá para responder.`, tag: `msj-${r.id}`, url: `/panel.html#mensaje-${r.id}` }).catch(() => {});
+  }
+  return { id: r.id };
+}
+
+const misMensajes = ({ yo }) => q(`SELECT m.id, m.tipo, m.texto, m.ts, m.estado, m.respuesta, m.respondido, r.nombre AS respondio
+  FROM mensajes m LEFT JOIN usuarios r ON r.id = m.respondido_por WHERE m.agente_id = ? ORDER BY m.ts DESC LIMIT 10`, [yo.id]);
+
+async function listarMensajes({ query }) {
+  const filas = await q(`SELECT m.*, u.nombre AS agente, u.legajo, u.telefono, r.nombre AS respondio, p.nombre AS puesto, a.hora_inicio, a.hora_fin
+    FROM mensajes m JOIN usuarios u ON u.id = m.agente_id LEFT JOIN usuarios r ON r.id = m.respondido_por
+    LEFT JOIN asignaciones a ON a.id = m.asignacion_id LEFT JOIN puestos p ON p.id = a.puesto_id
+    ${query.estado === 'todos' ? '' : "WHERE m.estado = 'pendiente'"} ORDER BY m.ts DESC LIMIT 300`);
+  return filas.map((m) => { let equipo = null; try { equipo = m.equipo ? JSON.parse(m.equipo) : null; } catch {} return { ...m, equipo }; });
+}
+
+// Responder y/o marcar como resuelto. La respuesta le llega al agente como aviso.
+async function responderMensaje({ body, yo, params }) {
+  const m = await q1('SELECT * FROM mensajes WHERE id = ?', [params.id]);
+  if (!m) throw new HttpError(404, 'Mensaje inexistente.');
+  const respuesta = texto(body.respuesta, 1000);
+  const resuelto = body.resuelto == null ? m.estado === 'resuelto' : !inactivo(body.resuelto);
+  if (!respuesta && resuelto === (m.estado === 'resuelto')) throw mal('Escribí la respuesta.');
+  const ahora = Date.now();
+  await q('UPDATE mensajes SET estado = ?, resuelto = ?, respuesta = ?, respondido_por = ?, respondido = ? WHERE id = ?',
+    [resuelto ? 'resuelto' : 'pendiente', resuelto ? m.resuelto || ahora : null, respuesta || m.respuesta, respuesta ? yo.id : m.respondido_por, respuesta ? ahora : m.respondido, m.id]);
+  if (respuesta) push.enviarAUsuario(m.agente_id, { titulo: `Te respondió ${yo.nombre}`, cuerpo: respuesta.slice(0, 180), tag: `msj-${m.id}`, url: '/agente.html#mensajes' }).catch(() => {});
+  return { ok: true };
+}
+
 // ---------- panel ----------
 async function estadoPanel({ query }) {
   const ahora = Date.now();
   const hoy = fechaLocal(ahora);
   const fecha = esFecha(query.fecha) ? query.fecha : hoy;
-  const [base, posiciones, listaPuestos, incidentes] = await Promise.all([
+  const [base, posiciones, listaPuestos, incidentes, mensajesDia, [{ n: mensajesPendientes }]] = await Promise.all([
     fecha === hoy ? turnosVigentes(ahora) : turnosDeFecha(fecha, ahora),
     ultimasPosiciones(ahora),
     q('SELECT * FROM puestos WHERE activo = 1 ORDER BY nombre'),
     incidentesPendientes(),
+    q('SELECT id, asignacion_id, fecha, tipo, texto, ts, estado, respuesta FROM mensajes WHERE fecha IN (?, ?) AND asignacion_id IS NOT NULL ORDER BY ts',
+      [fecha, fechaLocal(new Date(`${fecha}T12:00:00`).getTime() - DIA)]),
+    q("SELECT count(*)::int AS n FROM mensajes WHERE estado = 'pendiente'"),
   ]);
-  const turnos = base.sort((a, b) => a.inicio - b.inicio).map((t) => conPosicion(t, ahora, posiciones));
+  const turnos = base.sort((a, b) => a.inicio - b.inicio).map((t) => ({
+    ...conPosicion(t, ahora, posiciones),
+    mensajes: mensajesDia.filter((m) => m.asignacion_id === t.asignacion_id && m.fecha === t.fecha).map((m) => ({ ...m, etiqueta: TIPOS_MENSAJE[m.tipo]?.[1] || m.tipo })),
+  }));
 
   const puestos = listaPuestos.map((p) => {
     const enHorario = turnos.filter((t) => t.puesto.id === p.id && t.inicio <= ahora && ahora <= t.fin && t.estado !== 'finalizado');
     const presentes = enHorario.filter((t) => t.estado === 'en_puesto' && !t.fuera).length;
     return { ...p, requeridos: enHorario.length, presentes };
   });
-  return { ahora, fecha, esHoy: fecha === hoy, turnos, puestos, incidentes };
+  return { ahora, fecha, esHoy: fecha === hoy, turnos, puestos, incidentes, mensajesPendientes, ajustes: { ...AJUSTES } };
 }
 
 function historial({ query }) {
@@ -658,7 +780,7 @@ async function consultarAsistente({ body, yo }) {
     .filter((m) => m.content);
   if (!mensajes.length || mensajes.at(-1).role !== 'user') throw mal('Escribí una pregunta.');
   contarConsulta(yo);
-  return { texto: await asistente.responder(mensajes, await estadoPanel({ query: {} }), CFG) };
+  return { texto: await asistente.responder(mensajes, await estadoPanel({ query: {} }), cfgPublica()) };
 }
 
 // ---------- ABM puestos ----------
@@ -947,7 +1069,7 @@ const rutas = [
     res.setHeader('Set-Cookie', 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
     return { ok: true };
   }],
-  ['GET', '/api/yo', TODOS, ({ yo }) => ({ id: yo.id, nombre: yo.nombre, legajo: yo.legajo, rol: yo.rol, tiposIncidente: TIPOS_INCIDENTE, cfg: CFG, asistente: asistente.configurado, push: push.publica })],
+  ['GET', '/api/yo', TODOS, ({ yo }) => ({ id: yo.id, nombre: yo.nombre, legajo: yo.legajo, rol: yo.rol, tiposIncidente: TIPOS_INCIDENTE, tiposMensaje: TIPOS_MENSAJE_APP, cfg: cfgPublica(), asistente: asistente.configurado, push: push.publica })],
   ['POST', '/api/push/suscribir', TODOS, suscribirPush],
   ['POST', '/api/push/baja', TODOS, async ({ body, yo }) => { await push.darDeBaja(yo.id, body.endpoint); return { ok: true }; }],
   ['POST', '/api/push/prueba', TODOS, probarPush],
@@ -957,6 +1079,10 @@ const rutas = [
   ['GET', '/api/agente/agenda', ['agente'], agendaAgente],
   ['POST', '/api/agente/fichar', ['agente'], fichar],
   ['POST', '/api/agente/posicion', ['agente'], guardarPosicion],
+  ['GET', '/api/agente/mensajes', ['agente'], misMensajes],
+  ['GET', '/api/mensajes', MANDO, listarMensajes],
+  ['PUT', '/api/mensajes/:id', MANDO, responderMensaje],
+  ['PUT', '/api/ajustes', ['admin'], guardarAjustes],
 
   ['GET', '/api/incidentes', TODOS, listarIncidentes],
   ['POST', '/api/incidentes', TODOS, crearIncidente],
@@ -1089,13 +1215,15 @@ async function limpiar() {
 }
 
 async function tareas() {
-  await revisarPerimetros().catch((e) => console.error('Perímetros:', e.message));
+  await revisarPerimetros().catch((e) => console.error('Perímetros:', e.message || e.code || String(e)));
   if (AVISOS_AUTOMATICOS) await revisarAvisos();
 }
 
 async function arrancar() {
   await prepararBase();
   await prepararFotos();
+  await leerAjustes();
+  setInterval(leerAjustes, MIN).unref(); // por si lo cambió otro servidor conectado a la misma base
 
   await limpiar();
   setInterval(limpiar, 6 * 60 * MIN).unref();
@@ -1110,6 +1238,7 @@ async function arrancar() {
     console.log(`  Ingreso: ${auth.configurado ? 'Supabase Auth' : 'SIN CONFIGURAR (faltan URL y clave de servicio de Supabase)'}${ADMINS_INICIALES.length ? ` · ${ADMINS_INICIALES.length} administrador(es) inicial(es) en ADMIN_EMAIL` : ''}`);
     console.log(`  Fotos: ${enStorage ? 'Supabase Storage' : 'carpeta local data/fotos'}`);
     console.log(`  Avisos push: ${!push.configurado ? 'sin configurar (faltan las claves VAPID)' : AVISOS_AUTOMATICOS ? 'activos, con avisos automáticos de turnos' : 'activos, sin avisos automáticos (falta AVISOS_PUSH=1)'}`);
+    console.log(`  Si se alejan del puesto: ${cierraAlejado() ? `se cierra el turno a los ${CFG.margenAlejado} minutos` : 'solo se avisa (se cambia desde En vivo)'}`);
     console.log(`  Asistente IA: ${asistente.configurado ? 'activo (' + asistente.MODELO + ')' : 'sin configurar (falta OPENROUTER_API_KEY)'}`);
   });
 }

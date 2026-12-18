@@ -6,7 +6,7 @@ let pos = null, errorGps = null, vigilancia = null, ultimoIntentoGps = 0;
 let mapa, capas, verMapa = localStorage.getItem('transito-ver-mapa') === 'si';
 let avisado = null, ocupado = false, mensaje = null, relojHasta = null, ultimoAviso = 0, audio = null, candado = null, promptInstalar = null;
 let ultimoContacto = 0, ultimosProximos = 0, ultimaPos = null, fueraDesde = null, alejado = null, firma = '';
-let bateria = null, avisosEstado = null;
+let bateria = null, avisosEstado = null, misMensajes = [];
 const ES_IOS = ES_IPHONE;
 const ACTIVOS = ['en_puesto', 'confirmacion_vencida', 'sin_salida'], EN_CURSO = ['en_puesto', 'confirmacion_vencida'];
 const ahora = () => Date.now() + desfase;
@@ -82,6 +82,7 @@ function recibir(d) {
   if (d.despues) { despues = d.despues; ultimosProximos = Date.now(); }
   desfase = d.ahora - Date.now();
   ultimoContacto = Date.now(); enLinea = true;
+  if (d.cierraAlejado != null && yo.cfg.cierraAlejado !== d.cierraAlejado) { yo.cfg.cierraAlejado = d.cierraAlejado; localStorage.setItem('transito-yo', JSON.stringify(yo)); }
   localStorage.setItem('transito-turnos', JSON.stringify({ usuario: yo.id, turnos: crudos, despues, desfase }));
 }
 
@@ -126,6 +127,7 @@ function enviarPendientes() {
         if (!x.ok && x.tipo !== 'posicion' && !aMano.has(x.uid)) mensaje = ['mal', `Un registro guardado no fue aceptado: ${x.error}`];
       }
       if (r.respuesta) recibir(r.respuesta);
+      if (r.resultados.some((x) => x.tipo === 'mensaje' && x.ok)) cargarMensajes(); // también lo que se guardó sin señal y salió recién
       if (r.estado === 'sinred') {
         enLinea = false;
         (await swListo)?.sync?.register('cola').catch(() => {}); // Android lo reintenta aunque se cierre la app
@@ -242,7 +244,9 @@ function pintar() {
 
     if (afuera) {
       relojHasta = afuera.limite;
-      aviso = ahora() < afuera.limite
+      aviso = !afuera.limite
+        ? `<div class="cuenta afuera"><span>Te alejaste de tu puesto</span><b>${pos ? metros(distanciaA(t)) : '—'}</b><small>Volvé a ${esc(t.puesto.nombre)} lo antes posible.${enLinea ? ' Tu supervisor también recibió el aviso.' : ''}</small></div>`
+        : ahora() < afuera.limite
         ? `<div class="cuenta afuera"><span>Te alejaste de tu puesto</span><b id="reloj">--:--</b><small>Volvé antes de las ${hora(afuera.limite)} o se da por terminado tu turno.</small></div>`
         : '<div class="aviso mal">Se cumplió el plazo para volver a tu puesto. Tu turno se va a dar por terminado.</div>';
     }
@@ -314,6 +318,7 @@ function pintar() {
   poner($('#otros'), resto.length ? `<div class="tarjeta"><b>Otros turnos de hoy</b><ul class="otros">${resto.map((x) =>
     `<li><span>${hora(x.inicio)}–${hora(x.fin)} · ${esc(x.puesto.nombre)}</span>${chip(x.estado)}</li>`).join('')}</ul></div>` : '');
   if ($('#dlg-incidente').open) pintarUbicIncidente();
+  pintarMensajes();
 }
 
 // ---------- dónde estoy: dibujo sin gastar datos, o mapa si lo pide ----------
@@ -401,9 +406,10 @@ function vigilarPerimetro(t) {
   } else if (l === 'fuera') {
     fueraDesde ??= ahora();
     if (!alejado && (t.alejado || ahora() - fueraDesde >= (yo.cfg.confirmarAlejado + 2) * 1000)) {
-      alejado = { limite: t.alejado?.limite ?? ahora() + yo.cfg.margenAlejado * 60000 };
+      // Sin plazo cuando la Dirección eligió «solo avisar» (el servidor manda el límite en null).
+      alejado = { limite: t.alejado ? t.alejado.limite : yo.cfg.cierraAlejado ? ahora() + yo.cfg.margenAlejado * 60000 : null };
       mensaje = null; ultimaPos = null; // se manda la posición ya mismo, para que el supervisor también lo vea
-      avisar('Te alejaste de tu puesto', `Volvé a ${t.puesto.nombre} antes de las ${hora(alejado.limite)} o se da por terminado tu turno.`);
+      avisar('Te alejaste de tu puesto', alejado.limite ? `Volvé a ${t.puesto.nombre} antes de las ${hora(alejado.limite)} o se da por terminado tu turno.` : `Volvé a ${t.puesto.nombre}.`);
       pintar(); scrollTo({ top: 0 });
     } else if (alejado && t.alejado) alejado.limite = t.alejado.limite;
   }
@@ -424,9 +430,9 @@ function tic() {
     ultimoIntentoGps = Date.now();
     navigator.geolocation?.getCurrentPosition(llegoPos, falloGps, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
   }
-  // Mientras siga pendiente, se repite el aviso una vez por minuto.
-  if (t && Date.now() - ultimoAviso > 60000) {
-    if (alejado && ahora() < alejado.limite) avisar('Seguís lejos de tu puesto', `Volvé antes de las ${hora(alejado.limite)}.`);
+  // Mientras siga pendiente, se repite el aviso: cada minuto, o cada cinco si no hay plazo para volver.
+  if (t && Date.now() - ultimoAviso > (alejado && !alejado.limite ? 300000 : 60000)) {
+    if (alejado && (!alejado.limite || ahora() < alejado.limite)) avisar('Seguís lejos de tu puesto', alejado.limite ? `Volvé antes de las ${hora(alejado.limite)}.` : `Volvé a ${t.puesto.nombre}.`);
     else if (!alejado && t.puedeConfirmar) avisar(`Confirmá que estás en ${t.puesto.nombre}`, '');
   }
 }
@@ -608,6 +614,94 @@ function prepararIncidentes() {
   };
 }
 
+// ---------- «Tengo un problema»: mensajes al supervisor ----------
+const tipoProblema = () => (yo.tiposMensaje || []).find((x) => x.id === $('#f-problema').elements['p-tipo']?.value);
+const EJEMPLOS = {
+  app: 'Por ejemplo: no me deja fichar la entrada', datos: 'Por ejemplo: me queda 10% de batería',
+  retiro: 'Por ejemplo: me siento mal y me tengo que ir', puesto: 'Qué está mal: el lugar, el horario…', sugerencia: 'Qué cambiarías o qué te costó usar',
+};
+
+// Lo que ayuda a entender un problema técnico, sin tener que preguntarle al agente.
+function datosEquipo() {
+  const ua = navigator.userAgent, and = /Android (\d+)/.exec(ua), ios = /OS (\d+)_\d+[_\d]* like Mac OS X/.exec(ua);
+  const navegador = [['Samsung Internet', /SamsungBrowser\/(\d+)/], ['Edge', /EdgA?\/(\d+)/], ['Firefox', /(?:Firefox|FxiOS)\/(\d+)/], ['Chrome', /(?:Chrome|CriOS)\/(\d+)/], ['Safari', /Version\/(\d+).*Safari/]]
+    .map(([n, re]) => { const m = re.exec(ua); return m && `${n} ${m[1]}`; }).find(Boolean) || 'otro navegador';
+  const c = navigator.connection;
+  return {
+    celular: and ? `Android ${and[1]}` : ios ? `iPhone, iOS ${ios[1]}` : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : 'otro equipo',
+    navegador,
+    bateria: bateria ? Math.round(bateria.level * 100) : null, cargando: bateria ? bateria.charging : null,
+    senal: enLinea && navigator.onLine ? `con conexión${c?.effectiveType ? ` (${c.effectiveType})` : ''}` : 'sin conexión',
+    instalada: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+    avisos: avisosEstado || 'sin dato',
+    gps: errorGps === 'permiso' ? 'sin permiso' : posFresca() ? `±${Math.round(pos.precision)} m` : 'sin señal',
+  };
+}
+
+function pintarInfoProblema() {
+  const x = tipoProblema(), t = turnoActual(), caja = $('#p-info');
+  $('#p-label').textContent = x?.conTexto ? 'Contanos qué pasa' : 'Contanos qué pasa (opcional)';
+  $('#p-texto').placeholder = EJEMPLOS[x?.id] || '';
+  caja.hidden = !x;
+  if (!x) return;
+  const eq = x.conEquipo ? datosEquipo() : null;
+  caja.innerHTML = [
+    t && x.conTurno ? `Va con tu turno: <b>${esc(t.puesto.nombre)}</b>, de ${t.hora_inicio} a ${t.hora_fin}.` : '',
+    eq ? `También van datos del celular para entender el problema (${esc([eq.celular, eq.bateria != null ? `batería ${eq.bateria}%` : '', eq.senal].filter(Boolean).join(', '))}).` : '',
+    x.urgente && t && x.conTurno ? 'A tu supervisor le llega un aviso al momento.' : 'Tu supervisor lo ve en el panel.',
+    enLinea ? '' : 'Sin conexión: se envía cuando vuelva la señal.',
+  ].filter(Boolean).join(' ');
+}
+
+function prepararProblemas() {
+  const tipos = yo.tiposMensaje || [], dlg = $('#dlg-problema');
+  $('#btn-problema').hidden = !tipos.length;
+  $('#p-tipos').innerHTML = tipos.map((x) => `<label class="opcion"><input type="radio" name="p-tipo" value="${esc(x.id)}"><span>${esc(x.yo)}</span></label>`).join('');
+  $('#p-tipos').onchange = () => { $('#p-err').textContent = ''; pintarInfoProblema(); };
+  $('#btn-problema').onclick = () => { $('#f-problema').reset(); $('#p-err').textContent = ''; pintarInfoProblema(); dlg.showModal(); };
+  $('#p-cancelar').onclick = () => dlg.close();
+  $('#f-problema').onsubmit = async (e) => {
+    e.preventDefault();
+    const x = tipoProblema(), texto = $('#p-texto').value.trim(), t = turnoActual(), btn = $('#p-enviar');
+    if (!x) { $('#p-err').textContent = 'Elegí qué te pasa.'; return; }
+    if (x.conTexto && !texto) { $('#p-err').textContent = 'Contanos qué pasa.'; $('#p-texto').focus(); return; }
+    btn.disabled = true; $('#p-err').textContent = '';
+    try {
+      const r = await anotarYEnviar('mensaje', { tipo: x.id, texto, ...(t && x.conTurno ? { asignacion_id: t.asignacion_id, fecha: t.fecha } : {}), ...(x.conEquipo ? { equipo: datosEquipo() } : {}) });
+      if (r && !r.ok) throw new Error(r.error);
+      dlg.close();
+      mensaje = !r ? ['alerta', 'Mensaje guardado en el celular. Se envía solo cuando haya señal.']
+        : ['ok', x.urgente && t ? 'Mensaje enviado. A tu supervisor le llegó un aviso.' : 'Mensaje enviado a tu supervisor.'];
+      pintar(); scrollTo({ top: 0 });
+      if (r) cargarMensajes();
+    } catch (err) { $('#p-err').textContent = err.message; }
+    btn.disabled = false;
+  };
+}
+
+let cargandoMensajes = null;
+function cargarMensajes() {
+  cargandoMensajes ??= (async () => {
+    const lista = await api('/api/agente/mensajes', 'GET', null, 20).catch(() => null);
+    if (lista) misMensajes = lista;
+    pintarMensajes();
+    if (location.hash === '#mensajes') { history.replaceState(null, '', location.pathname); $('#mensajes')?.scrollIntoView({ block: 'center' }); }
+  })().finally(() => { cargandoMensajes = null; });
+  return cargandoMensajes;
+}
+
+// Lo enviado y lo que espera señal, con la respuesta del supervisor si la hay.
+function pintarMensajes() {
+  if (!yo) return;
+  const nombre = (id) => (yo.tiposMensaje || []).find((x) => x.id === id)?.yo || 'Mensaje';
+  const enCola = pendientes.filter((x) => x.tipo === 'mensaje').map((x) => ({ tipo: x.datos.tipo, ts: x.ts, cola: true })).reverse();
+  const lista = [...enCola, ...misMensajes].slice(0, 5);
+  poner($('#mis-mensajes'), lista.length ? `<div class="tarjeta" id="mensajes"><b>Mis mensajes</b><ul class="otros">${lista.map((m) => {
+    const [txt, c] = m.cola ? ['Sin enviar', '#64748b'] : m.respuesta ? ['Respondido', '#0066ff'] : m.estado === 'resuelto' ? ['Resuelto', '#15803d'] : ['Enviado', '#d97706'];
+    return `<li><span>${esc(nombre(m.tipo))}<br><small class="gris">${m.cola ? 'Se envía cuando haya señal' : hace(m.ts)}</small>${m.respuesta ? `<span class="respuesta"><b>${esc(m.respondio || 'Tu supervisor')}:</b> ${esc(m.respuesta)}</span>` : ''}</span><span class="chip" style="--c:${c}">${txt}</span></li>`;
+  }).join('')}</ul></div>` : '');
+}
+
 // ---------- arranque ----------
 (async () => {
   try {
@@ -624,6 +718,7 @@ function prepararIncidentes() {
   if (g?.usuario === yo.id) ({ turnos: crudos, despues, desfase } = g);
   pendientes = await colaLeer(yo.id).catch(() => []);
   prepararIncidentes();
+  prepararProblemas();
   document.querySelectorAll('#vistas button').forEach((b) => { b.onclick = () => elegirVista(b.dataset.v); });
   pintar();
   iniciarGps();
@@ -631,6 +726,10 @@ function prepararIncidentes() {
   await (enLinea ? cargar() : null);
   if (pendientes.length) enviarPendientes();
   cargarIncidentes();
+  cargarMensajes();
+  setInterval(() => { if (enLinea && !document.hidden) cargarMensajes(); }, 180000);
+  addEventListener('hashchange', () => { if (location.hash === '#mensajes') { elegirVista('hoy'); cargarMensajes(); } });
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.ir === '#mensajes') { elegirVista('hoy'); history.replaceState(null, '', '#mensajes'); cargarMensajes(); } });
   if (enLinea) guardarAgenda();
   setInterval(tic, 1000);
   pintarInstalar();
@@ -641,5 +740,6 @@ function prepararIncidentes() {
     if (document.hidden) return;
     pendientes = await colaLeer(yo.id).catch(() => pendientes); // pudo enviarlos el service worker
     actualizar();
+    if (enLinea) cargarMensajes();
   });
 })();
